@@ -20,7 +20,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | `PromptDockCore` | 纯逻辑：YAML 解析与写回、匹配排序、frecency、请求构造、SSE 解析、占位符。**新逻辑优先放这里并先写测试** |
 | `PromptDock` | AppKit/SwiftUI 外壳：菜单栏、快捷键、面板、设置窗口、粘贴、钥匙串。没有单元测试，靠真实环境验证 |
 
-运行时数据都不在仓库里：配置 `~/.config/promptdock/prompts.yaml`，使用记录 `~/Library/Application Support/PromptDock/usage.sqlite`，日志 `~/Library/Logs/PromptDock/app.log`，API Key 存在钥匙串（service `local.jemry.promptdock`）。
+运行时数据都不在仓库里：配置 `~/.config/promptdock/prompts.yaml`，使用记录 `~/Library/Application Support/PromptDock/usage.sqlite`，收藏 `~/Library/Application Support/PromptDock/favorites.json`，声明式空分组/空分类 `~/Library/Application Support/PromptDock/groups.json` 与 `categories.json`，日志 `~/Library/Logs/PromptDock/app.log`，API Key 存在钥匙串（service `local.jemry.promptdock`）。
 
 ## 踩过的坑（改相关代码前必读）
 
@@ -35,6 +35,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | NSHostingView 把透明标题栏算作安全区，顶部会露出一条白边 | 面板设置了 `safeAreaRegions = []` |
 | 终端没有辅助功能权限，没法模拟点击或按键 | 用 URL scheme 打开界面后截图验证：`open "promptdock://panel"`、`open "promptdock://actions"`（动作面板，会先读前台应用选区）、`open "promptdock://settings?tab=general|providers|prompts"`，再用 `CGWindowListCopyWindowInfo` 找窗口号，`screencapture -l <id>` 截图 |
 | Ollama 的 OpenAI 兼容接口里 `think: false` 不生效 | 关闭思考要用 `extra_body: {reasoning_effort: none}`；DeepSeek 用 `{thinking: {type: disabled}}` |
+| CLT 升级后 `make test` 报 `no such module 'Testing'` 或 `lib_TestingInterop.dylib` 加载失败：CLT 把 Swift Testing 拆到了非常规路径，rpath 没盖到（2026-12-03 实测） | 用下面的命令跑，或装完整 Xcode 后 `xcode-select -s`：`F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks; L=/Library/Developer/CommandLineTools/Library/Developer/usr/lib; SDKROOT="$(xcrun --show-sdk-path)" DYLD_LIBRARY_PATH="$F:$L" swift test -Xswiftc -F -Xswiftc "$F" -Xlinker -F -Xlinker "$F" -Xlinker -rpath -Xlinker "$F" -Xlinker -rpath -Xlinker "$L"` |
 
 ## 约定
 

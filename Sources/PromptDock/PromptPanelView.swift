@@ -13,15 +13,23 @@ extension NSColor {
 struct PromptPanelView: View {
     @ObservedObject var model: PanelModel
     var onActivate: (PanelCommand) -> Void
-    /// 面板内新增表单保存：参数为（名称、关键词、内容），返回 nil 成功，否则为表单内显示的错误信息。
-    var onAddPrompt: (String, [String], String) -> String? = { _, _, _ in nil }
-    /// 编辑表单保存：参数为（打开表单时的原条目、名称、关键词、内容），返回 nil 成功。
+    /// 面板内新增表单保存：参数为（名称、关键词、内容、分组、分类，nil=常用/不分类），返回 nil 成功，否则为表单内显示的错误信息。
+    var onAddPrompt: (String, [String], String, String?, String?) -> String? = { _, _, _, _, _ in nil }
+    /// 编辑表单保存：参数为（打开表单时的原条目、名称、关键词、内容、分组、分类），返回 nil 成功。
     /// id 不随改名变化（使用统计按 id 关联）；原条目用于检测编辑期间的外部修改。
-    var onUpdatePrompt: (Prompt, String, [String], String) -> String? = { _, _, _, _ in nil }
+    var onUpdatePrompt: (Prompt, String, [String], String, String?, String?) -> String? = { _, _, _, _, _, _ in nil }
     /// 删除条目：返回 nil 成功。
     var onDeletePrompt: (String) -> String? = { _ in nil }
     /// ✨ 直接用大模型跑该条（输入=剪贴板文本，spec 8.1）。
     var onRunPrompt: (Prompt) -> Void = { _ in }
+    /// ⭐ 收藏切换（spec 8.1）：AppDelegate 落盘并回写 model.favorites。
+    var onToggleFavorite: (String) -> Void = { _ in }
+    /// 分组/分类批量操作（spec 8.1，2026-12-03）：返回 nil 成功，否则为错误信息（面板 notice 显示）。
+    var onBatchEdit: (PromptBatchEdit) -> String? = { _ in nil }
+    /// 新建空分组（「新增分组」Tab）：返回 nil 成功，否则为错误信息。
+    var onCreateGroup: (String) -> String? = { _ in nil }
+    /// 在指定分组下新建空分类：参数（分类名、组名），返回 nil 成功。
+    var onCreateCategory: (String, String) -> String? = { _, _ in nil }
     /// 表单内「生成关键词」：从内容文本提炼搜索关键词，回调返回（空数组=失败）。
     var onGenerateKeywords: (String, @escaping ([String]) -> Void) -> Void = { _, _ in }
     /// 结果页/生成中点击返回箭头：由外部取消进行中的请求，模型状态由 backToChoosing 处理。
@@ -41,6 +49,10 @@ struct PromptPanelView: View {
     @State private var addTitle = ""
     @State private var addKeywords = ""
     @State private var addContent = ""
+    /// 分组选择："" = 常用；其余为已有分组（只能选，新建走「新增分组」Tab，2026-12-03）。
+    @State private var addGroup = ""
+    /// 分类选择："" = 不分类；其余为已有分类（只能选）。
+    @State private var addCategory = ""
     @State private var addError: String?
     @State private var generatingKeywords = false
     /// 关键词生成请求的序号：表单关闭或重开后递增，迟到的旧结果不回填。
@@ -76,6 +88,8 @@ struct PromptPanelView: View {
             }
             if let pending = model.pendingDelete, !model.isFormActive, !showsResult { deleteConfirmBar(pending) }
             if isActionMode && !showsResult && !model.isFormActive { selectionBar }
+            if !isActionMode && !showsResult && !model.isFormActive && model.hasGroups { groupBar }
+            if model.fallbackActive && !showsResult && !model.isFormActive { fallbackBar }
             hairline
             if showsResult {
                 resultBody
@@ -95,8 +109,15 @@ struct PromptPanelView: View {
         .background(VisualEffectBackground())
         .tint(Color.dockAccent)
         .onChange(of: model.focusRequest, initial: true) { searchFocused = true }
-        .onChange(of: model.addingPrompt) { keywordRequest += 1; generatingKeywords = false; formFocusChanged() }
-        .onChange(of: model.editingPrompt) { keywordRequest += 1; generatingKeywords = false; formFocusChanged() }
+        .onChange(of: model.addingPrompt) {
+            keywordRequest += 1; generatingKeywords = false; formFocusChanged()
+            // 表单关闭（Esc / 保存 / 取消）后清空输入，下次打开是全新状态
+            if !model.addingPrompt { clearFormState() }
+        }
+        .onChange(of: model.editingPrompt) {
+            keywordRequest += 1; generatingKeywords = false; formFocusChanged()
+            if model.editingPrompt == nil && !model.addingPrompt { clearFormState() }
+        }
     }
 
     private func formFocusChanged() {
@@ -256,6 +277,8 @@ struct PromptPanelView: View {
                             .contextMenu {
                                 // 编辑/删除只对提示词面板开放；动作面板的条目仍在设置窗口维护
                                 if !isActionMode {
+                                    moveToMenu(item.prompt)
+                                    Divider()
                                     Button("编辑…") { beginEdit(item.prompt) }
                                     Divider()
                                     Button("删除…", role: .destructive) { model.pendingDelete = item.prompt }
@@ -278,6 +301,7 @@ struct PromptPanelView: View {
 
     private var emptyText: String {
         if !model.query.isEmpty { return isActionMode ? "没有匹配的动作" : "没有匹配的提示词" }
+        if !isActionMode, model.activeCategory != nil { return "该分类暂无提示词" }
         return isActionMode ? "还没有动作\n在 prompts.yaml 中添加 type: action 的条目" : "还没有提示词"
     }
 
@@ -290,6 +314,11 @@ struct PromptPanelView: View {
                         .font(.caption2.monospaced().weight(.medium))
                         .foregroundStyle(selected ? Color.dockAccent : Color.secondary.opacity(0.6))
                         .frame(width: 14)
+                }
+                // 分类色点：分组条目的归类一目了然（常用组条目无分类，不显示）
+                if let category = prompt.category {
+                    Circle().fill(categoryColor(category, inGroup: prompt.group ?? model.activeGroup))
+                        .frame(width: 6, height: 6)
                 }
                 Text(prompt.title)
                     .font(.system(size: 14, weight: selected ? .semibold : .medium))
@@ -314,6 +343,8 @@ struct PromptPanelView: View {
                     .foregroundStyle(.secondary)
                     .disabled(!model.clipboardHasText)
                     .help(model.clipboardHasText ? "用大模型处理剪贴板内容" : "剪贴板没有文本：先复制要处理的内容（⌘C）")
+                    // ⭐ 收藏（spec 8.1）：已收藏实心常显，未收藏仅悬停显示，避免满屏星标噪音
+                    favoriteButton(id: prompt.id, hovered: hovered)
                 }
             }
         }
@@ -347,11 +378,177 @@ struct PromptPanelView: View {
 
     private var preview: some View {
         ScrollView {
-            Text(model.selected?.prompt.content ?? "")
-                .font(.system(size: 13))
-                .frame(maxWidth: .infinity, alignment: .topLeading)
-                .padding(14)
+            VStack(alignment: .leading, spacing: 8) {
+                // 分组条目在预览顶部标注归属（色点与列表一致）
+                if let prompt = model.selected?.prompt, let category = prompt.category {
+                    HStack(spacing: 5) {
+                        Circle().fill(categoryColor(category, inGroup: prompt.group ?? model.activeGroup))
+                            .frame(width: 7, height: 7)
+                        Text([prompt.group, category].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text(model.selected?.prompt.content ?? "")
+                    .font(.system(size: 13))
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            .padding(14)
         }
+    }
+
+    // MARK: - 分组与分类（spec 8.1，2026-12-03）
+
+    /// 搜索框下方：分组 tab（分段样式）+ 组内分类 chips。存在 group 条目时才显示。
+    private var groupBar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                HStack(spacing: 2) {
+                    ForEach(model.groupTabs, id: \.self) { group in
+                        groupTab(group)
+                    }
+                }
+                .padding(2)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                Spacer()
+            }
+            .padding(.horizontal, 16)
+            if !model.groupCategories.isEmpty { categoryChips }
+        }
+        .padding(.bottom, 8)
+    }
+
+    /// 批量操作的统一出口：失败以面板 notice 提示。
+    private func runBatchEdit(_ edit: PromptBatchEdit) {
+        if let error = onBatchEdit(edit) { model.notice = error }
+    }
+
+    /// 条目右键「移动到 ▸」（spec 8.1，2026-12-03）：扁平列表一屏列全——
+    /// 「分组（不分类）」+「分组 · 分类」，组与分类一次落盘。
+    /// 新建分组/分类统一在 + 表单里（2026-12-03 用户要求：不在这两处重复入口）。
+    /// 不用多层嵌套子菜单：macOS 上三层嵌套在 contextMenu 里渲染不稳（实测用户看不到尾部项）。
+    @ViewBuilder private func moveToMenu(_ prompt: Prompt) -> some View {
+        Menu {
+            Button("常用") { runBatchEdit(.move(id: prompt.id, group: nil, category: nil)) }
+                .disabled(prompt.group == nil)
+            ForEach(model.groupTabs.filter { $0 != PromptGroups.defaultName && $0 != PromptGroups.favoritesName },
+                    id: \.self) { group in
+                let categories = model.categories(inGroup: group)
+                Button("\(group)（不分类）") {
+                    runBatchEdit(.move(id: prompt.id, group: group, category: nil))
+                }
+                .disabled(prompt.group == group && prompt.category == nil)
+                ForEach(categories, id: \.self) { category in
+                    Button("\(group) · \(category)") {
+                        runBatchEdit(.move(id: prompt.id, group: group, category: category))
+                    }
+                    .disabled(prompt.group == group && prompt.category == category)
+                }
+            }
+        } label: {
+            Label("移动到", systemImage: "folder")
+        }
+    }
+    /// 行尾 ⭐ 收藏按钮（spec 8.1）：与词汇表收藏一致用黄色实心星。
+    private func favoriteButton(id: String, hovered: Bool) -> some View {
+        let favorited = model.favorites.contains(id)
+        return Button { onToggleFavorite(id) } label: {
+            Image(systemName: favorited ? "star.fill" : "star")
+                .font(.caption)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(favorited ? Color.yellow : Color.secondary)
+        .opacity(favorited ? 1 : (hovered ? 0.6 : 0))
+        .help(favorited ? "取消收藏（⌘D）" : "收藏（⌘D）")
+    }
+
+    private func groupTab(_ group: String) -> some View {
+        let active = model.activeGroup == group
+        return Button { model.selectGroup(group) } label: {
+            HStack(spacing: 4) {
+                if group == PromptGroups.favoritesName {
+                    Image(systemName: "star.fill")
+                        .font(.caption2)
+                        .foregroundStyle(Color.yellow.opacity(active ? 1 : 0.7))
+                }
+                Text(group).font(.caption.weight(active ? .semibold : .medium))
+                Text("\(model.count(inGroup: group))")
+                    .font(.caption2)
+                    .foregroundStyle(active ? Color.secondary : Color.secondary.opacity(0.6))
+            }
+            .padding(.horizontal, 10).padding(.vertical, 3)
+            .background {
+                if active {
+                    // 活动段「抬起」：浅底 + 微投影，macOS 分段控件的手感
+                    Capsule().fill(Color(nsColor: .controlBackgroundColor))
+                        .shadow(color: .black.opacity(0.10), radius: 1.5, y: 0.5)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? Color.primary : Color.secondary)
+    }
+
+    private var categoryChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                categoryChip(name: nil)   // 「全部」
+                ForEach(model.groupCategories, id: \.self) { category in
+                    categoryChip(name: category)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private func categoryChip(name: String?) -> some View {
+        let active = model.activeCategory == name
+        return Button { model.selectCategory(name) } label: {
+            HStack(spacing: 4) {
+                if let name {
+                    Circle().fill(categoryColor(name, inGroup: model.activeGroup)).frame(width: 6, height: 6)
+                }
+                Text(name ?? "全部").font(.caption.weight(active ? .semibold : .medium))
+                Text("\(model.count(inGroup: model.activeGroup, category: name))")
+                    .font(.caption2)
+                    .foregroundStyle(active ? Color.secondary.opacity(0.8) : Color.secondary.opacity(0.5))
+            }
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background(Capsule().fill(active ? Color.dockAccent.opacity(0.12) : Color.primary.opacity(0.045)))
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(active ? Color.dockAccent : Color.secondary)
+        .overlay {
+            if active {
+                Capsule().strokeBorder(Color.dockAccent.opacity(0.25), lineWidth: 0.5)
+            }
+        }
+    }
+
+    /// 范围兜底提示（spec 8.1）：当前组/分类零命中，已退回全部条目的匹配。
+    private var fallbackBar: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "info.circle").font(.caption2)
+            Text("当前范围没有命中——已显示全部提示词中的 \(model.results.count) 条").font(.caption)
+        }
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16).padding(.bottom, 6)
+    }
+
+    /// 组内分类取色（2026-12-03）：分配逻辑在 Core（CategoryColors.assign），保证同组不撞色且有单测。
+    func categoryColor(_ name: String, inGroup group: String) -> Color {
+        let assigned = CategoryColors.assign(model.categories(inGroup: group))
+        return Self.color(assigned[name] ?? CategoryColors.color(for: name))
+    }
+
+    /// 无组上下文的场景（收藏 tab 跨组、预览）：稳定散列取色即可。
+    func categoryColor(_ name: String) -> Color {
+        Self.color(CategoryColors.color(for: name))
+    }
+
+    private static func color(_ rgb: CategoryRGB) -> Color {
+        Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
     // MARK: - 结果阶段
@@ -412,14 +609,269 @@ struct PromptPanelView: View {
     private var formHeader: some View {
         HStack(spacing: 10) {
             Image(systemName: isEditing ? "pencil.circle" : "plus.circle").foregroundStyle(.secondary)
-            Text(isEditing ? "编辑提示词" : "新增提示词").font(.system(size: 18, weight: .medium))
-            Text("保存后写入 prompts.yaml，立即生效").font(.caption).foregroundStyle(.secondary)
+            if isEditing {
+                Text("编辑提示词").font(.system(size: 18, weight: .medium))
+            } else {
+                // 新增时可切换 Tab：新增提示词 | 新增分组（spec 8.1，2026-12-03）
+                Picker("", selection: $model.formTab) {
+                    Text("新增提示词").tag(FormTab.addPrompt)
+                    Text("新增分组").tag(FormTab.manageGroups)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 230)
+            }
+            Text(model.formTab == .manageGroups && !isEditing
+                 ? "新建 / 重命名 / 删除分组与分类，空分组也会保留"
+                 : "保存后写入 prompts.yaml，立即生效")
+                .font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16).padding(.vertical, 14)
     }
 
     private var promptForm: some View {
+        Group {
+            if model.formTab == .manageGroups && !isEditing {
+                manageGroupsForm
+            } else {
+                addEditForm
+            }
+        }
+    }
+
+    // MARK: 分组管理（Tab 2）
+
+    @State private var expandedGroups: Set<String> = []
+    /// 正在重命名的分组/分类（行内输入框）。
+    @State private var renamingGroup: String?
+    @State private var renamingCategory: (group: String, category: String)?
+    @State private var renameText = ""
+    /// 「新增分组」Tab 底部的新建输入框。
+    @State private var newGroupName = ""
+    /// 正在新建分类的分组与其输入框内容（2026-12-03）。
+    @State private var newCategoryInGroup: String?
+    @State private var newCategoryName = ""
+
+    private var manageGroupsForm: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if editableGroups.isEmpty {
+                Text("暂无自定义分组，所有提示词都在「常用」里")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 24)
+            } else {
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(editableGroups, id: \.self) { group in
+                            groupTreeRow(group)
+                        }
+                    }
+                }
+            }
+            if let addError {
+                Text(addError).font(.callout).foregroundStyle(.red).lineLimit(2)
+            }
+            Divider()
+            // 新建分组（2026-12-03）：空分组存声明列表，tab 栏立即出现（0 条）
+            HStack(spacing: 8) {
+                TextField("新分组名称", text: $newGroupName)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 200)
+                    .onSubmit { createGroup() }
+                Button("新建分组") { createGroup() }
+                    .disabled(newGroupName.trimmingCharacters(in: .whitespaces).isEmpty)
+                Spacer()
+                Button("完成") { model.dismissForm() }
+            }
+        }
+        .padding(16)
+        .onAppear {
+            // 首次进入默认展开全部分组：二级分类与「新建分类」入口一眼可见（2026-12-03）
+            if expandedGroups.isEmpty { expandedGroups = Set(editableGroups) }
+        }
+    }
+
+    private func createGroup() {
+        let name = newGroupName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        if let error = onCreateGroup(name) {
+            addError = error
+            return
+        }
+        addError = nil
+        newGroupName = ""
+        expandedGroups.insert(name)
+    }
+
+    private func createCategory(inGroup group: String) {
+        let name = newCategoryName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        if let error = onCreateCategory(name, group) {
+            addError = error
+            return
+        }
+        addError = nil
+        newCategoryName = ""
+        newCategoryInGroup = nil
+    }
+
+    private var editableGroups: [String] {
+        model.groupTabs.filter { $0 != PromptGroups.defaultName && $0 != PromptGroups.favoritesName }
+    }
+
+    /// 分组行：folder 图标 + 展开箭头 + 重命名/删除；展开后列分类。
+    private func groupTreeRow(_ group: String) -> some View {
+        let isExpanded = expandedGroups.contains(group)
+        let categories = model.categories(inGroup: group)
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        if isExpanded { expandedGroups.remove(group) }
+                        else { expandedGroups.insert(group) }
+                    }
+                } label: {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption2).frame(width: 14)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                Image(systemName: "folder.fill").font(.caption).foregroundStyle(.secondary)
+                if renamingGroup == group {
+                    TextField("新名称", text: $renameText)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 160)
+                        .onSubmit { commitRenameGroup(group) }
+                    Button("确定") { commitRenameGroup(group) }
+                    Button("取消") { renamingGroup = nil; renameText = "" }
+                } else {
+                    Text(group).font(.callout.weight(.medium))
+                    Text("\(model.count(inGroup: group)) 条").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        renamingGroup = group
+                        renamingCategory = nil
+                        renameText = group
+                    } label: {
+                        Image(systemName: "pencil").font(.caption)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .help("重命名分组")
+                    Button { runBatchEdit(.deleteGroup(group: group)) } label: {
+                        Image(systemName: "trash").font(.caption)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.red.opacity(0.7))
+                    .help("删除分组（条目移回常用）")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)   // 重命名态也靠左，不居中
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.04)))
+
+            if isExpanded {
+                VStack(spacing: 2) {
+                    ForEach(categories, id: \.self) { category in
+                        categoryTreeRow(group: group, category: category)
+                    }
+                    // 二级新建：展开分组下直接建分类（2026-12-03）
+                    HStack(spacing: 6) {
+                        if newCategoryInGroup == group {
+                            TextField("新分类名称", text: $newCategoryName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 140)
+                                .onSubmit { createCategory(inGroup: group) }
+                            Button("确定") { createCategory(inGroup: group) }
+                                .disabled(newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            Button("取消") { newCategoryInGroup = nil; newCategoryName = "" }
+                        } else {
+                            Button {
+                                newCategoryInGroup = group
+                                newCategoryName = ""
+                            } label: {
+                                Label("新建分类", systemImage: "plus.circle").font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                }
+                .padding(.leading, 24).padding(.top, 4)
+            }
+        }
+    }
+
+    private func categoryTreeRow(group: String, category: String) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(categoryColor(category, inGroup: group)).frame(width: 6, height: 6)
+            if renamingCategory?.group == group, renamingCategory?.category == category {
+                TextField("新名称", text: $renameText)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 150)
+                    .onSubmit { commitRenameCategory(group: group, category: category) }
+                Button("确定") { commitRenameCategory(group: group, category: category) }
+                Button("取消") { renamingCategory = nil; renameText = "" }
+            } else {
+                Text(category).font(.callout)
+                Text("\(model.count(inGroup: group, category: category)) 条")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    renamingCategory = (group, category)
+                    renamingGroup = nil
+                    renameText = category
+                } label: {
+                    Image(systemName: "pencil").font(.caption2)
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .help("重命名分类")
+                Button { runBatchEdit(.deleteCategory(group: group, category: category)) } label: {
+                    Image(systemName: "trash").font(.caption2)
+                }
+                .buttonStyle(.plain).foregroundStyle(.red.opacity(0.7))
+                .help("删除分类（条目移入「全部」）")
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)   // 重命名态也靠左，不居中
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(0.02)))
+    }
+
+    private func commitRenameGroup(_ group: String) {
+        let name = renameText.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != group else { renamingGroup = nil; return }
+        if let error = onBatchEdit(.renameGroup(from: group, to: name)) {
+            addError = error
+            return
+        }
+        addError = nil
+        renamingGroup = nil
+        renameText = ""
+        if let index = expandedGroups.firstIndex(of: group) {   // 展开状态跟着新名字走
+            expandedGroups.remove(group)
+            expandedGroups.insert(name)
+            _ = index
+        }
+    }
+
+    private func commitRenameCategory(group: String, category: String) {
+        let name = renameText.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != category else { renamingCategory = nil; return }
+        if let error = onBatchEdit(.renameCategory(group: group, from: category, to: name)) {
+            addError = error
+            return
+        }
+        addError = nil
+        renamingCategory = nil
+        renameText = ""
+    }
+
+    // MARK: 新增/编辑提示词表单
+
+    private var addEditForm: some View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("名称").font(.caption).foregroundStyle(.secondary)
@@ -447,6 +899,41 @@ struct PromptPanelView: View {
                 TextField("例如：周报 weekly 汇报", text: $addKeywords)
                     .textFieldStyle(.roundedBorder)
             }
+            // 分组 + 分类两级联动（spec 8.1，2026-12-03）：组下有分类才出现分类下拉，
+            // 只能选已有分组/分类；新建统一走「新增分组」Tab（2026-12-03）
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 24) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("分组").font(.caption).foregroundStyle(.secondary)
+                        Picker("", selection: $addGroup) {
+                            Text("常用").tag("")
+                            ForEach(model.groupTabs.filter { $0 != PromptGroups.defaultName && $0 != PromptGroups.favoritesName },
+                                    id: \.self) { group in
+                                Text(group).tag(group)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .frame(width: 150, alignment: .leading)
+                    }
+                    if showCategoryPicker {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("分类").font(.caption).foregroundStyle(.secondary)
+                            Picker("", selection: $addCategory) {
+                                Text("不分类").tag("")
+                                ForEach(formCategories, id: \.self) { category in
+                                    Text(category).tag(category)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .frame(width: 150, alignment: .leading)
+                        }
+                    }
+                    Spacer()
+                }
+            }
+            .onChange(of: addGroup) {
+                addCategory = ""   // 换组后旧分类不再适用
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text("内容").font(.caption).foregroundStyle(.secondary)
                 TextEditor(text: $addContent)
@@ -462,6 +949,7 @@ struct PromptPanelView: View {
                 Spacer()
                 Button("取消") {
                     addError = nil
+                    clearFormState()
                     model.dismissForm()
                 }
                 Button("保存") { saveForm() }
@@ -478,6 +966,8 @@ struct PromptPanelView: View {
         addTitle = prompt.title
         addKeywords = prompt.keywords.joined(separator: " ")
         addContent = prompt.content
+        addGroup = prompt.group ?? ""
+        addCategory = prompt.category ?? ""
         addError = nil
         model.editingPrompt = prompt
     }
@@ -519,23 +1009,52 @@ struct PromptPanelView: View {
         }
     }
 
+    // MARK: 表单分组/分类联动
+
+    /// 表单当前生效的分组名（nil = 常用）。分组只能选已有值，新建在「新增分组」Tab（2026-12-03）。
+    private var formGroup: String? {
+        addGroup.isEmpty ? nil : addGroup
+    }
+
+    /// 分类下拉是否出现：挂在有分类的分组下。
+    private var showCategoryPicker: Bool {
+        guard let group = formGroup else { return false }
+        return !model.categories(inGroup: group).isEmpty
+    }
+
+    private var formCategories: [String] {
+        guard let group = formGroup else { return [] }
+        return model.categories(inGroup: group)
+    }
+
     private func saveForm() {
-        let title = addTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let content = addContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = addTitle.trimmingCharacters(in: .whitespaces)
+        let content = addContent.trimmingCharacters(in: .whitespaces)
         // 逗号（中英文）、顿号、空白都可以作分隔符
         let keywords = addKeywords.split(whereSeparator: { ",，、 ".contains($0) }).map(String.init)
+        // 分组：常用 = nil；分类只在有分组时有效
+        let group = formGroup
+        let category = group == nil ? nil : (addCategory.isEmpty ? nil : addCategory)
         let error: String?
         if let editing = model.editingPrompt {
-            error = onUpdatePrompt(editing, title, keywords, content)
+            error = onUpdatePrompt(editing, title, keywords, content, group, category)
         } else {
-            error = onAddPrompt(title, keywords, content)
+            error = onAddPrompt(title, keywords, content, group, category)
         }
         if let error {
             addError = error
             return
         }
-        addTitle = ""; addKeywords = ""; addContent = ""; addError = nil
+        clearFormState()
         model.dismissForm()
+    }
+
+    /// 清空表单的所有状态。
+    private func clearFormState() {
+        addTitle = ""; addKeywords = ""; addContent = ""; addError = nil
+        addGroup = ""; addCategory = ""
+        renamingGroup = nil; renamingCategory = nil; renameText = ""
+        newGroupName = ""; newCategoryInGroup = nil; newCategoryName = ""
     }
 
     // MARK: - 底栏
@@ -563,7 +1082,8 @@ struct PromptPanelView: View {
             }
             if showsAddButton {
                 Button {
-                    addTitle = ""; addKeywords = ""; addContent = ""; addError = nil
+                    // 每次打开都是全新表单：不继承上次/当前分组 tab 的选择（2026-12-03 用户要求）
+                    clearFormState()
                     model.addingPrompt = true
                 } label: {
                     Image(systemName: "plus.circle")
@@ -596,7 +1116,13 @@ struct PromptPanelView: View {
 
     private var footerHints: String {
         if model.isFormActive { return "⌘↩ 保存    esc 取消" }
-        guard isActionMode else { return "↩ 粘贴    ⌘↩ 复制    esc 关闭" }
+        guard isActionMode else {
+            // 分组栏在场时提示新键位；选择阶段之外不提示（结果页没有分组操作）
+            if model.phase == .choosing, model.hasGroups {
+                return "↩ 粘贴    ⌘↩ 复制    ⇥ 分组    [ ] 分类    esc 关闭"
+            }
+            return "↩ 粘贴    ⌘↩ 复制    esc 关闭"
+        }
         switch model.phase {
         case .choosing: return "↩ 执行    esc 关闭"
         case .running: return "esc 取消"

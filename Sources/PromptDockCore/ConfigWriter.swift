@@ -159,6 +159,9 @@ public enum ConfigWriter {
             if p.type != .snippet { fields.append(("type", str(p.type.rawValue))) }
             if !p.keywords.isEmpty { fields.append(("keywords", flowList(p.keywords))) }
             if !p.tags.isEmpty { fields.append(("tags", flowList(p.tags))) }
+            // 分组字段只在显式设置时写出，缺省条目保持配置整洁
+            if let v = p.group { fields.append(("group", str(v))) }
+            if let v = p.category { fields.append(("category", str(v))) }
             if let v = p.provider { fields.append(("provider", str(v))) }
             if let v = p.model { fields.append(("model", str(v))) }
             if let v = p.output { fields.append(("output", str(v.rawValue))) }

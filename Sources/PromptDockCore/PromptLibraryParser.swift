@@ -29,7 +29,8 @@ public enum PromptLibraryParser {
 
     private static let rootKeys: Set<String> = ["version", "settings", "prompts"]
     private static let promptKeys: Set<String> = [
-        "id", "title", "type", "keywords", "tags", "content", "provider", "model", "system", "output",
+        "id", "title", "type", "keywords", "tags", "group", "category",
+        "content", "provider", "model", "system", "output",
     ]
     private static let providerKeys: Set<String> = [
         "protocol", "base_url", "model", "max_tokens", "effort", "extra_body",
@@ -252,6 +253,7 @@ public enum PromptLibraryParser {
             result.append(Prompt(
                 id: id, title: title, type: type,
                 keywords: stringList(dict["keywords"]), tags: stringList(dict["tags"]),
+                group: optionalText(dict["group"]), category: optionalText(dict["category"]),
                 content: content,
                 provider: string(dict["provider"]), model: string(dict["model"]),
                 system: string(dict["system"]), output: output
@@ -271,6 +273,13 @@ public enum PromptLibraryParser {
         case let d as Double: return String(d)
         default: return nil
         }
+    }
+
+    /// 可选文本字段（group/category）：去首尾空白后为空按未设置处理。
+    private static func optionalText(_ value: Any?) -> String? {
+        guard let s = string(value) else { return nil }
+        let trimmed = s.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private static func stringList(_ value: Any?) -> [String] {

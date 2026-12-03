@@ -4,6 +4,12 @@ public enum PanelCommand: Sendable, Equatable {
     case select(Int)
     /// ⌃, / ⌘, 打开设置窗口。
     case openSettings
+    /// ⇥ Tab 切到下一个分组（2026-12-03）；是否生效由面板按模式与阶段判断。
+    case cycleGroup
+    /// [ / ] 切换分类：-1 上一个、+1 下一个（「全部」参与循环）。
+    case cycleCategory(Int)
+    /// ⌘D 收藏 / 取消收藏当前选中条目（2026-12-03）。
+    case toggleFavorite
 }
 
 /// 面板内按键到命令的映射（spec 8.1）。
@@ -16,6 +22,12 @@ public enum PanelKeyRouter {
                                hasMarkedText: Bool) -> PanelCommand? {
         guard !hasMarkedText else { return nil }
         if keyCode == 43, commandKey || controlKey { return .openSettings }   // 逗号
+        if keyCode == 2, commandKey, !controlKey { return .toggleFavorite }   // ⌘D 收藏
+        if !commandKey {
+            if keyCode == 48 { return .cycleGroup }            // Tab
+            if keyCode == 33 { return .cycleCategory(-1) }     // [
+            if keyCode == 30 { return .cycleCategory(1) }      // ]
+        }
         if !commandKey, let digit = Self.digitKeyCodes.firstIndex(of: keyCode) {
             return .select(digit + 1)   // 数字直选（10 = 0 键）；是否生效由面板按场景判断（搜索中放行给输入框）
         }

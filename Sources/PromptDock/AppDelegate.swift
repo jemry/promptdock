@@ -12,6 +12,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
     private var state = LibraryState()
     private var usage: UsageStore?
+    /// 收藏条目存储（spec 8.1，2026-12-03）：打开失败只记日志，收藏退化为不可用但不影响检索粘贴。
+    private var favoritesStore: FavoritesStore?
+    /// 声明式空分组（spec 8.1，2026-12-03）：「新增分组」Tab 创建的分组存这里。
+    private var declaredGroupsStore: DeclaredGroupsStore?
+    /// 声明式空分类（spec 8.1，2026-12-03）：组名 → 分类列表。
+    private var declaredCategoriesStore: DeclaredCategoriesStore?
     private let hotkeys = HotkeyManager()
     private let panel = PromptPanelController()
     private let settingsWindow = SettingsWindowController()
@@ -38,18 +44,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         trackFrontmostApp()
         ensureConfigExists()
         openUsageStore()
+        openFavoritesStore()
+        openDeclaredGroupsStore()
         setupStatusItem()
 
         panel.onCommand = { [weak self] command in self?.handlePanelCommand(command) }
         panel.onClose = { [weak self] in self?.cancelAction() }
         panel.onOpenSettings = { [weak self] in self?.menuSettings() }
-        panel.onAddPrompt = { [weak self] title, keywords, content in
-            guard let self else { return "保存失败" }
-            return self.addPromptFromPanel(title: title, keywords: keywords, content: content)
+        panel.onToggleFavorite = { [weak self] id in self?.toggleFavorite(id) }
+        // 注意：不能用 `self?.f(...) ?? "错误"`——可选链把 String? 包成 String??，成功(nil) 会被 ?? 翻成错误文案
+        panel.onBatchEdit = { [weak self] edit in
+            guard let self else { return "配置不可用" }
+            return self.applyBatchEdit(edit)
         }
-        panel.onUpdatePrompt = { [weak self] original, title, keywords, content in
+        panel.onCreateGroup = { [weak self] name in
+            guard let self else { return "配置不可用" }
+            return self.createGroupFromPanel(name)
+        }
+        panel.onCreateCategory = { [weak self] name, group in
+            guard let self else { return "配置不可用" }
+            return self.createCategoryFromPanel(name, group: group)
+        }
+        panel.onAddPrompt = { [weak self] title, keywords, content, group, category in
             guard let self else { return "保存失败" }
-            return self.updatePromptFromPanel(original: original, title: title, keywords: keywords, content: content)
+            return self.addPromptFromPanel(title: title, keywords: keywords, content: content,
+                                           group: group, category: category)
+        }
+        panel.onUpdatePrompt = { [weak self] original, title, keywords, content, group, category in
+            guard let self else { return "保存失败" }
+            return self.updatePromptFromPanel(original: original, title: title, keywords: keywords,
+                                              content: content, group: group, category: category)
         }
         panel.onDeletePrompt = { [weak self] id in
             guard let self else { return "删除失败" }
@@ -86,12 +110,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// actions 和 ⌥⇧Space 一样会先读取前台应用的选区。
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "promptdock" {
-            if url.host == "panel" { showPanel() }
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            func value(_ name: String) -> String {
+                query.first { $0.name == name }?.value ?? ""
+            }
+            Log.info("外部唤起 \(url.host ?? "-")：文字 \(value("text").count) 字")
+            if url.host == "panel" {
+                showPanel()
+                // panel?form=add|groups 直接打开对应表单 Tab（截图验证与外部脚本用）
+                switch value("form") {
+                case "add": panel.model.addingPrompt = true
+                case "groups":
+                    panel.model.addingPrompt = true
+                    panel.model.formTab = .manageGroups
+                default: break
+                }
+            }
             if url.host == "actions" { Task { await showActionPanel() } }
             if url.host == "settings" {
-                let tab = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
-                    .first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
+                let tab = query.first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
                 settingsWindow.show(library: state.library, tab: tab)
+            }
+            // 浏览器插件等外部入口：带着选区文字打开动作面板，不依赖辅助功能读选区
+            if url.host == "action" {
+                let text = value("text")
+                guard !text.isEmpty else { return }
+                Task { @MainActor in
+                    await showActionPanel(with: text, run: value("run"))
+                }
+            }
+            // 一键收藏：外部传入选中内容与上下文，生成解释后写入 Obsidian 词汇表
+            if url.host == "capture" {
+                let text = value("text")
+                guard !text.isEmpty else { return }
+                captureFromExternal(
+                    text: text,
+                    context: value("context"),
+                    pageURL: value("url"),
+                    title: value("title"))
             }
         }
     }
@@ -174,35 +230,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 面板内新增提示词（spec 8.1）：追加一条 snippet 后走 saveLibrary 写回，热加载后列表自动刷新。
-    /// 成功返回 nil，失败返回给表单显示的错误信息。
-    private func addPromptFromPanel(title: String, keywords: [String], content: String) -> String? {
+    /// 成功返回 nil，失败返回给表单显示的错误信息。group/category 为表单选择（nil = 常用/不分类）。
+    private func addPromptFromPanel(title: String, keywords: [String], content: String,
+                                    group: String?, category: String?) -> String? {
         modifyLibraryFromPanel { current in
             var target = current
             let id = Prompt.uniqueID(title: title, existing: Set(current.prompts.map(\.id)))
-            target.prompts.append(Prompt(id: id, title: title, keywords: keywords, content: content))
-            Log.info("面板新增提示词：\(id)")
+            target.prompts.append(Prompt(
+                id: id, title: title, keywords: keywords,
+                group: normalizeFormGroup(group), category: normalizeFormCategory(category),
+                content: content
+            ))
+            Log.info("面板新增提示词：\(id)（分组：\(target.prompts.last?.group ?? "常用")）")
             return .success(target)
         }
     }
 
-    /// 编辑条目（spec 8.1）：只改 title/keywords/content，id 与其余字段不动，改名不影响使用统计。
+    /// 编辑条目（spec 8.1）：只改 title/keywords/content/group/category，id 与其余字段不动，改名不影响使用统计。
     /// 磁盘上该条与表单打开时不一致（外部修改过）则拒绝，避免静默覆盖。
-    private func updatePromptFromPanel(original: Prompt, title: String, keywords: [String], content: String) -> String? {
+    private func updatePromptFromPanel(original: Prompt, title: String, keywords: [String],
+                                       content: String, group: String?, category: String?) -> String? {
         modifyLibraryFromPanel { current in
             guard let index = current.prompts.firstIndex(where: { $0.id == original.id }) else {
                 return .failure("该条目已被外部删除，请取消后重试")
             }
             let onDisk = current.prompts[index]
             guard onDisk.title == original.title, onDisk.keywords == original.keywords,
-                  onDisk.content == original.content else {
+                  onDisk.content == original.content, onDisk.group == original.group,
+                  onDisk.category == original.category else {
                 return .failure("该条目在编辑期间被外部修改，请取消后重新打开编辑")
             }
             var target = current
             target.prompts[index].title = title
             target.prompts[index].keywords = keywords
             target.prompts[index].content = content
+            // 表单是组+分类的整体选择：组为常用时分类强制清空，避免孤儿分类
+            let newGroup = normalizeFormGroup(group)
+            target.prompts[index].group = newGroup
+            target.prompts[index].category = newGroup == nil ? nil : normalizeFormCategory(category)
             return .success(target)
         }
+    }
+
+    /// 表单里的分组选择归一化：「常用」与保留名「收藏」落盘为默认组（无 group 字段）。
+    private func normalizeFormGroup(_ group: String?) -> String? {
+        guard let group, !group.isEmpty,
+              group != PromptGroups.defaultName, group != PromptGroups.favoritesName else { return nil }
+        return group
+    }
+
+    /// 表单里的分类选择归一化：空白视为不分类。
+    private func normalizeFormCategory(_ category: String?) -> String? {
+        guard let category else { return nil }
+        let trimmed = category.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     /// 删除条目（spec 8.1）：界面上已二次确认，写盘前备份 .bak。
@@ -216,6 +297,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.info("面板删除提示词：\(id)")
             return .success(target)
         }
+    }
+
+    /// 分组/分类批量管理（spec 8.1，2026-12-03）：纯变换在 Core（PromptBatchEdit.apply），
+    /// 以磁盘当前内容为 base 走统一写盘通道（备份、冲突拒绝、热加载刷新）。
+    private func applyBatchEdit(_ edit: PromptBatchEdit) -> String? {
+        // 声明分组/分类同步（2026-12-03）：空组空分类没有条目，改的是声明本身
+        var declaredChanged = false
+        switch edit {
+        case .renameGroup(let from, let to):
+            if let store = declaredGroupsStore, store.groups.contains(from) {
+                do { try store.rename(from, to: to); declaredChanged = true }
+                catch DeclaredGroupsStore.StoreError.reservedName { return "「\(to)」是保留名" }
+                catch DeclaredGroupsStore.StoreError.emptyName { return "分组名不能为空" }
+                catch { return "分组名保存失败" }
+            }
+            if let categories = declaredCategoriesStore, !categories.categories(of: from).isEmpty {
+                try? categories.renameGroup(from: from, to: to)
+                declaredChanged = true
+            }
+        case .deleteGroup(let group):
+            if let store = declaredGroupsStore, store.groups.contains(group) {
+                try? store.remove(group)
+                declaredChanged = true
+            }
+            if let categories = declaredCategoriesStore, !categories.categories(of: group).isEmpty {
+                try? categories.removeGroup(group)
+                declaredChanged = true
+            }
+        case .renameCategory(let group, let from, let to):
+            if let categories = declaredCategoriesStore, categories.categories(of: group).contains(from) {
+                do { try categories.rename(in: group, from: from, to: to); declaredChanged = true }
+                catch DeclaredCategoriesStore.StoreError.emptyName { return "分类名不能为空" }
+                catch { return "分类名保存失败" }
+            }
+        case .deleteCategory(let group, let category):
+            if let categories = declaredCategoriesStore, categories.categories(of: group).contains(category) {
+                try? categories.remove(category, from: group)
+                declaredChanged = true
+            }
+        default:
+            break
+        }
+
+        let result = modifyLibraryFromPanel { current in
+            var target = current
+            target.prompts = edit.apply(to: target.prompts)
+            if target.prompts == current.prompts { return .failure("没有条目需要调整") }
+            return .success(target)
+        }
+        // 空分组/空分类管理：条目没变化但声明变了，算成功
+        if declaredChanged { refreshDeclared() }
+        if result == nil { Log.info("面板批量调整分组/分类：\(edit)") }
+        if result != nil, declaredChanged { return nil }
+        return result
+    }
+
+    /// 「新增分组」Tab 新建空分组（2026-12-03）：写入声明列表，tab 栏立即出现（0 条）。
+    private func createGroupFromPanel(_ name: String) -> String? {
+        guard let store = declaredGroupsStore else { return "分组存储不可用" }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if panel.model.groupTabs.contains(trimmed) { return "分组「\(trimmed)」已存在" }
+        do {
+            try store.add(trimmed)
+        } catch DeclaredGroupsStore.StoreError.emptyName {
+            return "分组名不能为空"
+        } catch DeclaredGroupsStore.StoreError.reservedName {
+            return "「\(trimmed)」是保留名，换个名字"
+        } catch DeclaredGroupsStore.StoreError.duplicate {
+            return "分组「\(trimmed)」已存在"
+        } catch {
+            return "分组保存失败：\(error.localizedDescription)"
+        }
+        panel.model.updateDeclaredGroups(currentDeclaredGroups())
+        Log.info("新建分组：\(trimmed)")
+        return nil
+    }
+
+    /// 「新增分组」Tab 在指定分组下新建空分类（2026-12-03）：写入声明表，chips 立即出现（0 条）。
+    private func createCategoryFromPanel(_ name: String, group: String) -> String? {
+        guard let store = declaredCategoriesStore else { return "分类存储不可用" }
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if panel.model.categories(inGroup: group).contains(trimmed) {
+            return "分类「\(trimmed)」已存在"
+        }
+        do {
+            try store.add(trimmed, to: group)
+        } catch DeclaredCategoriesStore.StoreError.emptyName {
+            return "分类名不能为空"
+        } catch DeclaredCategoriesStore.StoreError.duplicate {
+            return "分类「\(trimmed)」已存在"
+        } catch {
+            return "分类保存失败：\(error.localizedDescription)"
+        }
+        refreshDeclared()
+        Log.info("新建分类：\(group) · \(trimmed)")
+        return nil
     }
 
     private enum PanelChange {
@@ -330,6 +507,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 全流程异步，结果经 completion 回报。
     private func favoriteToVault(
         source: String, explanation: String, phonetic: PhoneticInfo?,
+        skipCondense: Bool = false,
         completion: @escaping (FavoriteResult) -> Void
     ) {
         let trimmedSource = source.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -344,37 +522,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let title = VocabularyNotebook.title(for: trimmedSource)
         Task { @MainActor in
             // 提炼：解释压缩成「首行核心释义 + 1-4 条要点」；模型不可用则回退原文解释，收藏不中断
+            // 外部入口已经生成精简解释，跳过这一步，避免同一词条跑两次模型
             var summary: String?
-            do {
-                let instruction = """
-                    把下面的「原文」和「解释」提炼成一张精简词汇卡。要求：
-                    - 第一行：一句话核心释义，不超过 25 个字，不要重复原词本身
-                    - 然后 1-4 个要点，每条一行（以「- 」开头），保留最值得记的信息：常见用法、辨析、易混点
-                    - 中文为主，保留必要的英文术语；不要标题、不要编号、不要客套话，直接输出内容
+            if !skipCondense {
+                do {
+                    let instruction = """
+                        把下面的「原文」和「解释」提炼成一张精简词汇卡。要求：
+                        - 第一行：一句话核心释义，不超过 25 个字，不要重复原词本身
+                        - 然后 1-4 个要点，每条一行（以「- 」开头），保留最值得记的信息：常见用法、辨析、易混点
+                        - 中文为主，保留必要的英文术语；不要标题、不要编号、不要客套话，直接输出内容
 
-                    原文：
-                    \(trimmedSource)
+                        原文：
+                        \(trimmedSource)
 
-                    解释：
-                    \(trimmedExplanation)
-                    """
-                let target = try LLMTargetResolver.resolve(
-                    prompt: Prompt(id: "_fav", title: "_fav", content: trimmedSource), settings: settings)
-                let rendered = RenderedAction(system: "", userMessage: instruction, output: .show)
-                let request = try LLMRequestBuilder.build(
-                    rendered, target: target,
-                    apiKey: KeychainStore.readAPIKey(provider: target.provider.name),
-                    defaultEffort: settings.llm.effort)
-                var text = ""
-                let stream = LLMClient.stream(request, protocol: target.provider.protocolType) {
-                    LLMClient.sessionConfiguration(proxy: settings.network.proxy)
+                        解释：
+                        \(trimmedExplanation)
+                        """
+                    let target = try LLMTargetResolver.resolve(
+                        prompt: Prompt(id: "_fav", title: "_fav", content: trimmedSource), settings: settings)
+                    let rendered = RenderedAction(system: "", userMessage: instruction, output: .show)
+                    let request = try LLMRequestBuilder.build(
+                        rendered, target: target,
+                        apiKey: KeychainStore.readAPIKey(provider: target.provider.name),
+                        defaultEffort: settings.llm.effort)
+                    var text = ""
+                    let stream = LLMClient.stream(request, protocol: target.provider.protocolType) {
+                        LLMClient.sessionConfiguration(proxy: settings.network.proxy)
+                    }
+                    for try await event in stream {
+                        if case .text(let chunk) = event { text += chunk }
+                    }
+                    summary = Self.condenseSummary(text)
+                } catch {
+                    Log.error("收藏提炼失败（回退原文解释）：\(error.localizedDescription)")
                 }
-                for try await event in stream {
-                    if case .text(let chunk) = event { text += chunk }
-                }
-                summary = Self.condenseSummary(text)
-            } catch {
-                Log.error("收藏提炼失败（回退原文解释）：\(error.localizedDescription)")
             }
             do {
                 let now = Date()   // 文件名与当天节用同一时刻，跨零点不错位
@@ -459,6 +640,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func openFavoritesStore() {
+        favoritesStore = FavoritesStore(fileURL: Paths.favoritesFile)
+        if favoritesStore?.ids.isEmpty == false {
+            Log.info("已加载收藏 \(favoritesStore?.ids.count ?? 0) 条")
+        }
+    }
+
+    /// 声明式分组（2026-12-03）：「新增分组」Tab 创建的空分组存这里，与派生分组合并成 tab。
+    private func openDeclaredGroupsStore() {
+        declaredGroupsStore = DeclaredGroupsStore(fileURL: Paths.declaredGroupsFile)
+        if declaredGroupsStore?.groups.isEmpty == false {
+            Log.info("已加载声明分组 \(declaredGroupsStore?.groups.count ?? 0) 个")
+        }
+        declaredCategoriesStore = DeclaredCategoriesStore(fileURL: Paths.declaredCategoriesFile)
+        if declaredCategoriesStore?.all.isEmpty == false {
+            Log.info("已加载声明分类 \(declaredCategoriesStore?.all.values.reduce(0) { $0 + $1.count } ?? 0) 个")
+        }
+    }
+
+    private func currentDeclaredGroups() -> [String] {
+        declaredGroupsStore?.groups ?? []
+    }
+
+    private func currentDeclaredCategories() -> [String: [String]] {
+        declaredCategoriesStore?.all ?? [:]
+    }
+
+    /// 声明数据变动后一次性刷到面板模型。
+    private func refreshDeclared() {
+        panel.model.updateDeclared(groups: currentDeclaredGroups(), categories: currentDeclaredCategories())
+    }
+
+    /// 面板 show 用的收藏快照。
+    private func currentFavorites() -> Set<String> {
+        favoritesStore?.ids ?? []
+    }
+
+    /// ⭐/⌘D 切换收藏：落盘后回写面板模型，收藏 tab 与行尾星标即时刷新。
+    private func toggleFavorite(_ id: String) {
+        guard let store = favoritesStore else { return }
+        do {
+            panel.model.favorites = try store.toggle(id)
+        } catch {
+            Log.error("收藏写入失败：\(error)")
+        }
+    }
+
     // MARK: - 面板
 
     private func togglePanel() {
@@ -478,7 +706,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !PasteService.isTrusted { notices.append("未授予辅助功能权限：回车只会复制到剪贴板") }
 
         panel.show(mode: .prompts, prompts: state.library.prompts, frecency: currentFrecency(),
-                   notice: notices.isEmpty ? nil : notices.joined(separator: "\n"))
+                   notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
+                   favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
+             declaredCategories: currentDeclaredCategories())
     }
 
     private func toggleActionPanel() {
@@ -512,7 +742,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         panel.show(mode: .actions(selection: selection), prompts: state.library.prompts,
                    frecency: currentFrecency(), notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
-                   selectionSourceApp: selection.isEmpty ? nil : actionTarget?.localizedName)
+                   selectionSourceApp: selection.isEmpty ? nil : actionTarget?.localizedName,
+                   favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
+             declaredCategories: currentDeclaredCategories())
+    }
+
+    /// 外部入口（浏览器插件）带文字打开动作面板：不读辅助功能选区，可选自动跑指定 action。
+    private func showActionPanel(with text: String, run promptID: String) async {
+        actionTarget = lastExternalApp
+        var notices: [String] = []
+        let settings = state.library.settings
+        if let provider = settings.providers[settings.llm.provider],
+           provider.protocolType == .anthropic, !KeychainStore.hasAPIKey(provider: provider.name) {
+            notices.append("默认服务「\(provider.name)」未设置 API Key：菜单栏 → API Key")
+        }
+        if state.error != nil { notices.append("配置文件有错误，当前使用上次加载成功的版本") }
+        panel.show(mode: .actions(selection: text), prompts: state.library.prompts,
+                   frecency: currentFrecency(), notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
+                   favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
+             declaredCategories: currentDeclaredCategories())
+        guard !promptID.isEmpty,
+              let prompt = state.library.prompts.first(where: { $0.id == promptID }) else { return }
+        runAction(prompt, selection: text, panelRun: false)
+    }
+
+    /// 浏览器插件「收藏」按钮：一次模型调用出中文解释，直接写入 Obsidian 词汇表。
+    private func captureFromExternal(text: String, context: String, pageURL: String, title: String) {
+        let source = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !source.isEmpty else { return }
+        Task { @MainActor in
+            var explanation = ""
+            do {
+                let instruction = """
+                    你是词汇学习助手。把网页里选中的词或短语解释成中文，第一行一句话核心释义（不超过 25 个字），其后最多 3 条要点，每条以「- 」开头：常见用法、辨析、易混点。直接输出内容，不要标题、编号和客套话。
+
+                    选中内容：\(source)
+                    上下文：\(context.isEmpty ? "（无）" : context)
+                    来源：\(title) \(pageURL)
+                    """
+                let settings = state.library.settings
+                let target = try LLMTargetResolver.resolve(
+                    prompt: Prompt(id: "_capture", title: "_capture", content: source), settings: settings)
+                let rendered = RenderedAction(system: "", userMessage: instruction, output: .show)
+                let request = try LLMRequestBuilder.build(
+                    rendered, target: target,
+                    apiKey: KeychainStore.readAPIKey(provider: target.provider.name),
+                    defaultEffort: settings.llm.effort)
+                let stream = LLMClient.stream(request, protocol: target.provider.protocolType) {
+                    LLMClient.sessionConfiguration(proxy: settings.network.proxy)
+                }
+                for try await event in stream {
+                    if case .text(let chunk) = event { explanation += chunk }
+                }
+            } catch {
+                Log.error("浏览器收藏生成解释失败：\(error.localizedDescription)")
+            }
+            guard !explanation.isEmpty else {
+                showExternalNotice("解释生成失败，未收藏。可检查默认模型服务后重试")
+                return
+            }
+            favoriteToVault(source: source, explanation: explanation, phonetic: nil, skipCondense: true) { [weak self] result in
+                let message: String
+                switch result {
+                case .saved(let text): message = text
+                case .failed(let error): message = error
+                }
+                DispatchQueue.main.async { self?.showExternalNotice(message) }
+            }
+        }
+    }
+
+    private func showExternalNotice(_ message: String) {
+        panel.show(mode: .prompts, prompts: state.library.prompts,
+                   frecency: currentFrecency(), notice: message,
+                   favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
+             declaredCategories: currentDeclaredCategories())
     }
 
     private func handlePanelCommand(_ command: PanelCommand) {
