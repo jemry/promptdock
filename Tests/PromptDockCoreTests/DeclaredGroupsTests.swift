@@ -96,4 +96,11 @@ import Testing
         #expect(store.groups == ["B"])
         #expect(throws: DeclaredGroupsStore.StoreError.reservedName) { try store.rename("B", to: "收藏") }
     }
+
+    @Test func groupOptionsExcludeReservedNames() {
+        // 设置页下拉（2026-12-04）：声明分组在前、派生分组按首现顺序，不含「常用」「收藏」
+        let prompts = [prompt("a", group: nil), prompt("b", group: "运维"), prompt("c", group: "想象力")]
+        #expect(PromptGroups.groupOptions(of: prompts, declared: ["空组", "运维"]) == ["空组", "运维", "想象力"])
+        #expect(PromptGroups.groupOptions(of: [prompt("a", group: nil)]).isEmpty)
+    }
 }

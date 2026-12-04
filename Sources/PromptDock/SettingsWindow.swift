@@ -72,6 +72,29 @@ final class SettingsModel {
     var promptQuery = ""
     private var base: PromptLibrary
     var onSave: ((PromptLibrary, PromptLibrary) -> String?)?
+    /// 面板「新增分组」Tab 建的空分组 / 空分类（只读，设置页下拉用，2026-12-04）。
+    private let declaredGroups = DeclaredGroupsStore(fileURL: Paths.declaredGroupsFile).groups
+    private let declaredCategories = DeclaredCategoriesStore(fileURL: Paths.declaredCategoriesFile).all
+
+    /// 以表单当前值（含未保存修改）派生分组，供下拉选择。
+    private var groupingSnapshot: [Prompt] {
+        prompts.map { row in
+            let group = row.form.group.trimmingCharacters(in: .whitespaces)
+            let category = row.form.category.trimmingCharacters(in: .whitespaces)
+            return Prompt(id: row.form.id, title: "", group: group.isEmpty ? nil : group,
+                          category: category.isEmpty ? nil : category, content: "")
+        }
+    }
+
+    var groupOptions: [String] {
+        PromptGroups.groupOptions(of: groupingSnapshot, declared: declaredGroups)
+    }
+
+    func categoryOptions(in group: String) -> [String] {
+        let name = group.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return [] }
+        return PromptGroups.categories(of: groupingSnapshot, group: name, declared: declaredCategories[name] ?? [])
+    }
 
     init(library: PromptLibrary) {
         base = library
@@ -507,9 +530,49 @@ private struct PromptDetail: View {
                 }
                 TextField("关键词", text: form.keywords, prompt: Text("逗号分隔，用于快速搜索，如 fy, 翻译"))
                 TextField("标签", text: form.tags, prompt: Text("逗号分隔，可选"))
-                // 分组/分类（spec 6.2，2026-12-04）：面板顶部 tab 与组内 chips；空分组的管理在面板 + 表单
-                TextField("分组", text: form.group, prompt: Text("留空归入「常用」，如 运维"))
-                TextField("分类", text: form.category, prompt: Text("组内二级分类，可选；分组为空时忽略"))
+                // 分组/分类（spec 9.5，2026-12-04）：右侧下拉选已有项，也可直接输入新名字
+                LabeledContent("分组") {
+                    HStack(spacing: 4) {
+                        TextField("分组", text: form.group, prompt: Text("留空归入「常用」，可直接输入新组名"))
+                            .labelsHidden()
+                        Menu {
+                            Button("常用（不分组）") {
+                                form.wrappedValue.group = ""
+                                form.wrappedValue.category = ""
+                            }
+                            if !model.groupOptions.isEmpty { Divider() }
+                            ForEach(model.groupOptions, id: \.self) { name in
+                                Button(name) {
+                                    // 换组时原分类不在新组里就清掉，避免带着旧分类过去
+                                    if name != row.form.group,
+                                       !model.categoryOptions(in: name).contains(row.form.category) {
+                                        form.wrappedValue.category = ""
+                                    }
+                                    form.wrappedValue.group = name
+                                }
+                            }
+                        } label: { Image(systemName: "chevron.up.chevron.down") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("选择已有分组")
+                    }
+                }
+                let categories = model.categoryOptions(in: row.form.group)
+                LabeledContent("分类") {
+                    HStack(spacing: 4) {
+                        TextField("分类", text: form.category, prompt: Text("组内二级分类，可选；分组为空时忽略"))
+                            .labelsHidden()
+                        Menu {
+                            Button("不分类") { form.wrappedValue.category = "" }
+                            if !categories.isEmpty { Divider() }
+                            ForEach(categories, id: \.self) { name in
+                                Button(name) { form.wrappedValue.category = name }
+                            }
+                        } label: { Image(systemName: "chevron.up.chevron.down") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                            .help("选择该分组下已有分类")
+                            .disabled(row.form.group.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
             }
             Section(row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
                     : "内容（{{说明}} 是占位符：粘贴后光标停在第一个占位符并选中它）") {

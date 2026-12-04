@@ -30,6 +30,11 @@ public enum PromptGroups {
         return tabs
     }
 
+    /// 可选分组（设置页下拉，2026-12-04）：与 tab 同序，但去掉「常用」与「收藏」两个保留项。
+    public static func groupOptions(of prompts: [Prompt], declared: [String] = []) -> [String] {
+        tabs(of: prompts, declared: declared).filter { $0 != defaultName && $0 != favoritesName }
+    }
+
     /// 组内分类（首现顺序，去重）；默认组与收藏 tab 不参与分类，恒为空数组。
     /// - Parameter declared: 该组「新增分组」Tab 声明的空分类（`DeclaredCategoriesStore`），
     ///   排在派生分类之前，使 0 条分类也显示（2026-12-03）。
