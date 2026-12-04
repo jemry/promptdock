@@ -145,7 +145,7 @@ final class SettingsModel {
         let q = promptQuery.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return prompts }
         return prompts.filter {
-            [$0.form.title, $0.form.id, $0.form.keywords, $0.form.tags].contains { $0.lowercased().contains(q) }
+            [$0.form.title, $0.form.id, $0.form.keywords, $0.form.tags, $0.form.group, $0.form.category].contains { $0.lowercased().contains(q) }
         }
     }
 
@@ -507,6 +507,9 @@ private struct PromptDetail: View {
                 }
                 TextField("关键词", text: form.keywords, prompt: Text("逗号分隔，用于快速搜索，如 fy, 翻译"))
                 TextField("标签", text: form.tags, prompt: Text("逗号分隔，可选"))
+                // 分组/分类（spec 6.2，2026-12-04）：面板顶部 tab 与组内 chips；空分组的管理在面板 + 表单
+                TextField("分组", text: form.group, prompt: Text("留空归入「常用」，如 运维"))
+                TextField("分类", text: form.category, prompt: Text("组内二级分类，可选；分组为空时忽略"))
             }
             Section(row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
                     : "内容（{{说明}} 是占位符：粘贴后光标停在第一个占位符并选中它）") {
