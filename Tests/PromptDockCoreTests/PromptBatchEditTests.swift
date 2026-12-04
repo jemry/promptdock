@@ -104,4 +104,33 @@ import Testing
         #expect(moved[1].category == "时空倒转")
         #expect(moved[1].content == "内容 b")
     }
+
+    // MARK: 复查修复（2026-12-04）
+
+    @Test func renameGroupIntoDefaultClearsCategories() {
+        // 「常用」组不显示分类：并入后分类必须清空，否则成为看不见的残留数据
+        let merged = PromptBatchEdit.renameGroup(from: "想象力", to: "常用").apply(to: prompts)
+        #expect(merged[1].category == nil)
+        #expect(merged[2].category == nil)
+        // 普通改名保留分类
+        let renamed = PromptBatchEdit.renameGroup(from: "想象力", to: "灵感").apply(to: prompts)
+        #expect(renamed[1].category == "极限量化")
+    }
+
+    @Test func renameGroupToFavoritesIsNoOp() {
+        let result = PromptBatchEdit.renameGroup(from: "想象力", to: "收藏").apply(to: prompts)
+        #expect(result == prompts)
+    }
+
+    @Test func invalidReasonRejectsReservedAndEmptyTargets() {
+        #expect(PromptBatchEdit.renameGroup(from: "想象力", to: "收藏").invalidReason != nil)
+        #expect(PromptBatchEdit.renameGroup(from: "想象力", to: "  ").invalidReason != nil)
+        #expect(PromptBatchEdit.renameCategory(group: "想象力", from: "极限量化", to: " ").invalidReason != nil)
+        #expect(PromptBatchEdit.move(id: "a", group: "收藏", category: nil).invalidReason != nil)
+        #expect(PromptBatchEdit.setGroup(id: "a", group: "收藏").invalidReason != nil)
+        // 合法操作
+        #expect(PromptBatchEdit.renameGroup(from: "想象力", to: "常用").invalidReason == nil)
+        #expect(PromptBatchEdit.renameGroup(from: "想象力", to: "灵感").invalidReason == nil)
+        #expect(PromptBatchEdit.deleteGroup(group: "想象力").invalidReason == nil)
+    }
 }

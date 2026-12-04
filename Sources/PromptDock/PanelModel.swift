@@ -18,6 +18,15 @@ enum ActionPhase: Equatable {
     case failed(String)
 }
 
+/// 浏览器插件经 promptdock://capture 传入的待收藏内容（spec 8.1，2026-12-04）：
+/// 面板顶部显示确认条，用户确认后才调模型并写入词汇表。
+struct ExternalCapture: Equatable {
+    var text: String
+    var context: String
+    var pageURL: String
+    var title: String
+}
+
 /// + 按钮弹出的表单 Tab（spec 8.1，2026-12-03）。
 enum FormTab: Equatable {
     case addPrompt
@@ -42,6 +51,9 @@ final class PanelModel: ObservableObject {
     /// 右键「删除」后等待确认的条目（spec 8.1）：非 nil 时面板顶部显示确认条。
     /// 不用 NSAlert / SwiftUI alert：弹窗会让面板失去焦点而自动关闭。
     @Published var pendingDelete: Prompt?
+
+    /// 外部入口待确认的收藏（spec 8.1，2026-12-04）：非 nil 时面板顶部显示确认条，↩ 确认、Esc 取消。
+    @Published var pendingCapture: ExternalCapture?
 
     /// 新增或编辑表单任一激活时为 true：按键路由按表单模式处理。
     var isFormActive: Bool { addingPrompt || editingPrompt != nil }
@@ -213,6 +225,7 @@ final class PanelModel: ObservableObject {
         addingPrompt = false
         editingPrompt = nil
         pendingDelete = nil
+        pendingCapture = nil
         activeGroup = PromptGroups.defaultName
         activeCategory = nil
         fallbackActive = false
@@ -224,6 +237,12 @@ final class PanelModel: ObservableObject {
     func update(prompts: [Prompt]) {
         allPrompts = prompts
         recompute()
+    }
+
+    /// 外部入口指定了动作 id 时预选该条（spec 8.1，2026-12-04）：只选中不执行，↩ 才执行。
+    func preselect(promptID: String) {
+        guard let index = results.firstIndex(where: { $0.prompt.id == promptID }) else { return }
+        selection = index
     }
 
     func move(_ delta: Int) {

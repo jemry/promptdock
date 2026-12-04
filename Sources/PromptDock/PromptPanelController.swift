@@ -57,6 +57,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var onLookupPhonetic: (String, @escaping (PhoneticInfo?) -> Void) -> Void = { _, _ in }
     /// ⭐ 收藏到词汇表：（原文、模型解释、音标释义，回调 nil=成功），由 AppDelegate 实现。
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
+    /// 外部入口收藏确认后执行（调模型 + 写词汇表），由 AppDelegate 实现。
+    var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
     /// 🔊 朗读开关（选中原文 / 模型输出），由内部 SpeechService 实现。
     private let speech = SpeechService()
 
@@ -121,7 +123,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             onFavorite: { [weak self] source, explanation, phonetic, completion in
                 guard let self else { completion(.failed("收藏失败")); return }
                 self.onFavorite(source, explanation, phonetic, completion)
-            }
+            },
+            onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) }
         ))
         // 透明标题栏区域默认算作安全区，内容会让出这一条，露出白色窗口底色；让内容铺满整个窗口
         host.safeAreaRegions = []
@@ -143,6 +146,12 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         position()
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
+    }
+
+    private func confirmCapture(_ capture: ExternalCapture) {
+        model.pendingCapture = nil
+        model.notice = "正在生成解释…"
+        onConfirmCapture(capture)
     }
 
     func hide() {
@@ -173,6 +182,19 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 return true
             }
             return false
+        }
+        // 外部收藏确认条：↩ 确认、Esc 只取消确认条（不关面板），其余按键照常
+        if model.pendingCapture != nil {
+            switch command {
+            case .paste, .copy:
+                if let capture = model.pendingCapture { confirmCapture(capture) }
+                return true
+            case .close:
+                model.pendingCapture = nil
+                return true
+            default:
+                break
+            }
         }
         switch command {
         case .moveUp:

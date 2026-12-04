@@ -36,9 +36,13 @@ public enum PromptBatchEdit: Equatable {
             // 「常用」组没有分类：归组为 nil 时分类一并清空
             result[index].category = target == nil ? nil : normalizeText(category)
         case .renameGroup(let from, let to):
+            // 改到「收藏」是非法操作（invalidReason 已拦），这里兜底为无效果，避免整组被误并入默认组
+            guard to.trimmingCharacters(in: .whitespaces) != PromptGroups.favoritesName else { break }
             let target = normalizeGroup(to)
             for index in result.indices where result[index].group == from {
                 result[index].group = target
+                // 并入「常用」时分类清空：默认组不显示分类，留着会成为看不见的残留数据
+                if target == nil { result[index].category = nil }
             }
         case .renameCategory(let group, let from, let to):
             let target = normalizeText(to)
@@ -58,6 +62,24 @@ public enum PromptBatchEdit: Equatable {
             }
         }
         return result
+    }
+
+    /// 操作参数不合法时返回给面板显示的原因，合法返回 nil。写盘前先校验，避免改了一半才失败。
+    public var invalidReason: String? {
+        func trimmed(_ s: String?) -> String? { s?.trimmingCharacters(in: .whitespaces) }
+        switch self {
+        case .setGroup(_, let group), .move(_, let group, _):
+            if trimmed(group) == PromptGroups.favoritesName { return "「\(PromptGroups.favoritesName)」是保留名" }
+        case .renameGroup(_, let to):
+            let name = trimmed(to) ?? ""
+            if name.isEmpty { return "分组名不能为空" }
+            if name == PromptGroups.favoritesName { return "「\(PromptGroups.favoritesName)」是保留名" }
+        case .renameCategory(_, _, let to):
+            if (trimmed(to) ?? "").isEmpty { return "分类名不能为空" }
+        case .setCategory, .deleteGroup, .deleteCategory:
+            break
+        }
+        return nil
     }
 
     /// 「常用」是默认组的落盘形态（即无 group 字段）；「收藏」是收藏 tab 的保留名，不作为分组落盘。

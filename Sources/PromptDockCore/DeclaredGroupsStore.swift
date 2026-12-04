@@ -39,15 +39,19 @@ public final class DeclaredGroupsStore: @unchecked Sendable {
         }
     }
 
-    /// 重命名（保持位置）；改到已有名字 = 合并去重。不存在的名字忽略。
+    /// 重命名（保持位置）；改到已有名字 = 合并去重；改到「常用」= 并入默认组，声明项移除。
+    /// 不存在的名字忽略。
     public func rename(_ name: String, to newName: String) throws {
         try queue.sync {
             let trimmed = newName.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { throw StoreError.emptyName }
-            guard trimmed != PromptGroups.defaultName, trimmed != PromptGroups.favoritesName else {
-                throw StoreError.reservedName
-            }
+            guard trimmed != PromptGroups.favoritesName else { throw StoreError.reservedName }
             guard let index = groups.firstIndex(of: name) else { return }
+            if trimmed == PromptGroups.defaultName {
+                groups.remove(at: index)
+                try save()
+                return
+            }
             groups[index] = trimmed
             // 去重时保留首次出现位置（即被改名的这一处）
             var seen = Set<String>()

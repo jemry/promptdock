@@ -65,11 +65,15 @@ public final class DeclaredCategoriesStore: @unchecked Sendable {
         }
     }
 
-    /// 分组重命名时跟着搬家；目标组已有同名分类则合并去重。
+    /// 分组重命名时跟着搬家；目标组已有同名分类则合并去重；并入「常用」时直接丢弃（默认组不承载分类）。
     public func renameGroup(from oldName: String, to newName: String) throws {
         try queue.sync {
             guard let list = all[oldName] else { return }
             all[oldName] = nil
+            if newName.trimmingCharacters(in: .whitespaces) == PromptGroups.defaultName {
+                try save()
+                return
+            }
             var merged = all[newName] ?? []
             for category in list where !merged.contains(category) { merged.append(category) }
             all[newName] = merged.isEmpty ? nil : merged

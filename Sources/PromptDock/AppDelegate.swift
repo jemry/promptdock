@@ -52,6 +52,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.onClose = { [weak self] in self?.cancelAction() }
         panel.onOpenSettings = { [weak self] in self?.menuSettings() }
         panel.onToggleFavorite = { [weak self] id in self?.toggleFavorite(id) }
+        panel.onConfirmCapture = { [weak self] capture in
+            self?.captureFromExternal(text: capture.text, context: capture.context,
+                                      pageURL: capture.pageURL, title: capture.title)
+        }
         // 注意：不能用 `self?.f(...) ?? "错误"`——可选链把 String? 包成 String??，成功(nil) 会被 ?? 翻成错误文案
         panel.onBatchEdit = { [weak self] edit in
             guard let self else { return "配置不可用" }
@@ -139,15 +143,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     await showActionPanel(with: text, run: value("run"))
                 }
             }
-            // 一键收藏：外部传入选中内容与上下文，生成解释后写入 Obsidian 词汇表
+            // 一键收藏：外部传入选中内容与上下文。任何网页都能拼出这个链接，
+            // 所以只打开面板显示确认条，用户确认后才调模型、写 Obsidian 词汇表（2026-12-04）
             if url.host == "capture" {
-                let text = value("text")
+                let text = value("text").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return }
-                captureFromExternal(
-                    text: text,
-                    context: value("context"),
-                    pageURL: value("url"),
-                    title: value("title"))
+                showPanel()
+                panel.model.pendingCapture = ExternalCapture(
+                    text: text, context: value("context"), pageURL: value("url"), title: value("title"))
             }
         }
     }
@@ -301,56 +304,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 分组/分类批量管理（spec 8.1，2026-12-03）：纯变换在 Core（PromptBatchEdit.apply），
     /// 以磁盘当前内容为 base 走统一写盘通道（备份、冲突拒绝、热加载刷新）。
+    /// 顺序（2026-12-04 复查修复）：先校验参数，再写 yaml，yaml 成功或无需改动后才同步声明文件。
+    /// yaml 被拒（外部修改冲突等）时声明不动，避免两边错位却提示成功。
     private func applyBatchEdit(_ edit: PromptBatchEdit) -> String? {
-        // 声明分组/分类同步（2026-12-03）：空组空分类没有条目，改的是声明本身
-        var declaredChanged = false
-        switch edit {
-        case .renameGroup(let from, let to):
-            if let store = declaredGroupsStore, store.groups.contains(from) {
-                do { try store.rename(from, to: to); declaredChanged = true }
-                catch DeclaredGroupsStore.StoreError.reservedName { return "「\(to)」是保留名" }
-                catch DeclaredGroupsStore.StoreError.emptyName { return "分组名不能为空" }
-                catch { return "分组名保存失败" }
-            }
-            if let categories = declaredCategoriesStore, !categories.categories(of: from).isEmpty {
-                try? categories.renameGroup(from: from, to: to)
-                declaredChanged = true
-            }
-        case .deleteGroup(let group):
-            if let store = declaredGroupsStore, store.groups.contains(group) {
-                try? store.remove(group)
-                declaredChanged = true
-            }
-            if let categories = declaredCategoriesStore, !categories.categories(of: group).isEmpty {
-                try? categories.removeGroup(group)
-                declaredChanged = true
-            }
-        case .renameCategory(let group, let from, let to):
-            if let categories = declaredCategoriesStore, categories.categories(of: group).contains(from) {
-                do { try categories.rename(in: group, from: from, to: to); declaredChanged = true }
-                catch DeclaredCategoriesStore.StoreError.emptyName { return "分类名不能为空" }
-                catch { return "分类名保存失败" }
-            }
-        case .deleteCategory(let group, let category):
-            if let categories = declaredCategoriesStore, categories.categories(of: group).contains(category) {
-                try? categories.remove(category, from: group)
-                declaredChanged = true
-            }
-        default:
-            break
-        }
+        if let reason = edit.invalidReason { return reason }
 
-        let result = modifyLibraryFromPanel { current in
+        var promptsChanged = false
+        let saveError = modifyLibraryFromPanel { current in
             var target = current
             target.prompts = edit.apply(to: target.prompts)
-            if target.prompts == current.prompts { return .failure("没有条目需要调整") }
+            if target.prompts == current.prompts { return .success(current) }
+            promptsChanged = true
             return .success(target)
         }
-        // 空分组/空分类管理：条目没变化但声明变了，算成功
+        if let saveError { return saveError }
+
+        let (declaredChanged, declaredError) = syncDeclared(for: edit)
         if declaredChanged { refreshDeclared() }
-        if result == nil { Log.info("面板批量调整分组/分类：\(edit)") }
-        if result != nil, declaredChanged { return nil }
-        return result
+        if let declaredError { return declaredError }
+        guard promptsChanged || declaredChanged else { return "没有条目需要调整" }
+        Log.info("面板批量调整分组/分类：\(edit)")
+        return nil
+    }
+
+    /// 空组/空分类没有条目，改的是声明本身；在 yaml 写成功后调用。返回（是否有改动，错误信息）。
+    private func syncDeclared(for edit: PromptBatchEdit) -> (Bool, String?) {
+        var changed = false
+        do {
+            switch edit {
+            case .renameGroup(let from, let to):
+                if let store = declaredGroupsStore, store.groups.contains(from) {
+                    try store.rename(from, to: to); changed = true
+                }
+                if let categories = declaredCategoriesStore, !categories.categories(of: from).isEmpty {
+                    try categories.renameGroup(from: from, to: to); changed = true
+                }
+            case .deleteGroup(let group):
+                if let store = declaredGroupsStore, store.groups.contains(group) {
+                    try store.remove(group); changed = true
+                }
+                if let categories = declaredCategoriesStore, !categories.categories(of: group).isEmpty {
+                    try categories.removeGroup(group); changed = true
+                }
+            case .renameCategory(let group, let from, let to):
+                if let categories = declaredCategoriesStore, categories.categories(of: group).contains(from) {
+                    try categories.rename(in: group, from: from, to: to); changed = true
+                }
+            case .deleteCategory(let group, let category):
+                if let categories = declaredCategoriesStore, categories.categories(of: group).contains(category) {
+                    try categories.remove(category, from: group); changed = true
+                }
+            default:
+                break
+            }
+        } catch {
+            Log.error("声明分组/分类写入失败：\(error)")
+            return (changed, "分组声明保存失败：\(error.localizedDescription)")
+        }
+        return (changed, nil)
     }
 
     /// 「新增分组」Tab 新建空分组（2026-12-03）：写入声明列表，tab 栏立即出现（0 条）。
@@ -747,7 +758,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
              declaredCategories: currentDeclaredCategories())
     }
 
-    /// 外部入口（浏览器插件）带文字打开动作面板：不读辅助功能选区，可选自动跑指定 action。
+    /// 外部入口（浏览器插件）带文字打开动作面板：不读辅助功能选区。
+    /// `run` 指定的动作只预选、不自动执行：任何网页都能拼出这个链接，执行必须由用户按 ↩（2026-12-04）。
     private func showActionPanel(with text: String, run promptID: String) async {
         actionTarget = lastExternalApp
         var notices: [String] = []
@@ -762,8 +774,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
              declaredCategories: currentDeclaredCategories())
         guard !promptID.isEmpty,
-              let prompt = state.library.prompts.first(where: { $0.id == promptID }) else { return }
-        runAction(prompt, selection: text, panelRun: false)
+              let prompt = state.library.prompts.first(where: { $0.id == promptID && $0.type == .action })
+        else { return }
+        panel.model.preselect(promptID: prompt.id)
+        // 追加在已有提示（缺 Key、配置错误）之后，不覆盖
+        panel.model.notice = [panel.model.notice, "已选中「\(prompt.title)」，↩ 执行"]
+            .compactMap { $0 }.joined(separator: "\n")
     }
 
     /// 浏览器插件「收藏」按钮：一次模型调用出中文解释，直接写入 Obsidian 词汇表。

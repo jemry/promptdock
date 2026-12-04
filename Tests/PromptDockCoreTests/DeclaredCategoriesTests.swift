@@ -86,4 +86,15 @@ import Testing
         try store.removeGroup("G")
         #expect(store.categories(of: "G").isEmpty)
     }
+
+    @Test func renameGroupIntoDefaultDropsCategories() throws {
+        // 「常用」组不承载分类：并入时声明分类一并丢弃
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = DeclaredCategoriesStore(fileURL: url)
+        try store.add("C", to: "G")
+        try store.renameGroup(from: "G", to: "常用")
+        #expect(store.categories(of: "常用").isEmpty)
+        #expect(store.all.isEmpty)
+    }
 }

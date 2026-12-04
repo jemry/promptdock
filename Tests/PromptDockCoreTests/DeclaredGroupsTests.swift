@@ -85,4 +85,15 @@ import Testing
         let store = DeclaredGroupsStore(fileURL: url)
         #expect(store.groups.isEmpty)
     }
+
+    @Test func renameIntoDefaultRemovesDeclaration() throws {
+        // 改到「常用」= 并入默认组：声明项直接移除，不报保留名错误
+        let url = tempURL()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let store = DeclaredGroupsStore(fileURL: url)
+        try store.add("A"); try store.add("B")
+        try store.rename("A", to: "常用")
+        #expect(store.groups == ["B"])
+        #expect(throws: DeclaredGroupsStore.StoreError.reservedName) { try store.rename("B", to: "收藏") }
+    }
 }

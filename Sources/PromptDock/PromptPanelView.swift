@@ -41,6 +41,8 @@ struct PromptPanelView: View {
     /// ⭐ 收藏到词汇表（spec 9.8）：（原文、模型解释、音标释义，回调收藏结果）。
     /// 异步：收藏时先用模型把解释提炼成精简要点。
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
+    /// 外部收藏确认条的「收藏」按钮（与 ↩ 同一路径）。
+    var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
 
     @FocusState private var searchFocused: Bool
     @FocusState private var addTitleFocused: Bool
@@ -87,6 +89,7 @@ struct PromptPanelView: View {
                 .padding(.horizontal, 16).padding(.bottom, 8)
             }
             if let pending = model.pendingDelete, !model.isFormActive, !showsResult { deleteConfirmBar(pending) }
+            if let capture = model.pendingCapture, !model.isFormActive, !showsResult { captureConfirmBar(capture) }
             if isActionMode && !showsResult && !model.isFormActive { selectionBar }
             if !isActionMode && !showsResult && !model.isFormActive && model.hasGroups { groupBar }
             if model.fallbackActive && !showsResult && !model.isFormActive { fallbackBar }
@@ -982,6 +985,22 @@ struct PromptPanelView: View {
             Button("删除", role: .destructive) {
                 model.pendingDelete = nil
                 if let error = onDeletePrompt(prompt.id) { model.notice = error }
+            }
+        }
+        .font(.callout)
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+
+    /// 浏览器插件「收藏」的确认条（spec 8.1，2026-12-04）：确认后才调模型、写词汇表。
+    private func captureConfirmBar(_ capture: ExternalCapture) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "star").foregroundStyle(.secondary)
+            Text("收藏「\(capture.text)」到词汇表？").lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Button("取消") { model.pendingCapture = nil }
+            Button("收藏 ↩") {
+                model.pendingCapture = nil
+                onConfirmCapture(capture)
             }
         }
         .font(.callout)
