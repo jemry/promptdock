@@ -124,6 +124,33 @@ import Testing
         }
     }
 
+    @Test func 分组与分类往返不丢失() throws {
+        // 2026-12-04 复查：设置页保存曾把所有条目的 group/category 清空
+        let p = Prompt(id: "g", title: "组", group: "想象力", category: "极限量化", content: "c")
+        #expect(try PromptForm(p).validated(providers: []) == p)
+    }
+
+    @Test func 分组为空或常用时不落盘且清空分类() throws {
+        var form = PromptForm(id: "a", title: "t", content: "c")
+        form.group = "  "
+        form.category = "孤儿"
+        #expect(try form.validated(providers: []).group == nil)
+        #expect(try form.validated(providers: []).category == nil)
+        form.group = "常用"
+        #expect(try form.validated(providers: []).group == nil)
+        form.group = "运维"
+        form.category = " 排障 "
+        let p = try form.validated(providers: [])
+        #expect(p.group == "运维")
+        #expect(p.category == "排障")
+    }
+
+    @Test func 分组不能用保留名收藏() {
+        var form = PromptForm(id: "a", title: "t", content: "c")
+        form.group = "收藏"
+        #expect(throws: SettingsWriterError.self) { try form.validated(providers: []) }
+    }
+
     @Test func 关键词支持中英文逗号() {
         #expect(PromptForm.splitList(" a, b，c ,, ") == ["a", "b", "c"])
     }

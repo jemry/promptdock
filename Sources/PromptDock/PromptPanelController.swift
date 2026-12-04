@@ -34,21 +34,31 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var onClose: () -> Void = {}
     var onOpenSettings: () -> Void = {}
     /// 面板内新增表单保存：转发给 AppDelegate，返回 nil 成功。
-    var onAddPrompt: (String, [String], String) -> String? = { _, _, _ in nil }
-    /// 编辑表单保存：（打开表单时的原条目、名称、关键词、内容）→ 返回 nil 成功。
-    var onUpdatePrompt: (Prompt, String, [String], String) -> String? = { _, _, _, _ in nil }
+    var onAddPrompt: (String, [String], String, String?, String?) -> String? = { _, _, _, _, _ in nil }
+    /// 编辑表单保存：（打开表单时的原条目、名称、关键词、内容、分组、分类）→ 返回 nil 成功。
+    var onUpdatePrompt: (Prompt, String, [String], String, String?, String?) -> String? = { _, _, _, _, _, _ in nil }
     /// 删除条目：id → 返回 nil 成功。
     var onDeletePrompt: (String) -> String? = { _ in nil }
     /// 结果页/生成中返回时，若有进行中的模型请求则取消（AppDelegate 接线）。
     var onBackFromResult: () -> Void = {}
     /// ✨ 直接跑模型（剪贴板输入），由 AppDelegate 实现。
     var onRunPrompt: (Prompt) -> Void = { _ in }
+    /// ⭐ 收藏切换（行尾按钮 / ⌘D 共用），由 AppDelegate 落盘并回写 model.favorites。
+    var onToggleFavorite: (String) -> Void = { _ in }
+    /// 分组/分类批量管理（右键子菜单 / 分组管理 Tab），由 AppDelegate 落盘，返回错误信息或 nil。
+    var onBatchEdit: (PromptBatchEdit) -> String? = { _ in nil }
+    /// 新建空分组（「新增分组」Tab），由 AppDelegate 写入声明列表，返回错误信息或 nil。
+    var onCreateGroup: (String) -> String? = { _ in nil }
+    /// 在指定分组下新建空分类（参数：分类名、组名），返回错误信息或 nil。
+    var onCreateCategory: (String, String) -> String? = { _, _ in nil }
     /// 表单内「生成关键词」：内容文本 → 关键词（回调，空=失败）。
     var onGenerateKeywords: (String, @escaping ([String]) -> Void) -> Void = { _, _ in }
     /// 🔊 朗读时查音标：文本 → 音标与释义（回调，nil=无结果或不适用），由 AppDelegate 实现。
     var onLookupPhonetic: (String, @escaping (PhoneticInfo?) -> Void) -> Void = { _, _ in }
     /// ⭐ 收藏到词汇表：（原文、模型解释、音标释义，回调 nil=成功），由 AppDelegate 实现。
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
+    /// 外部入口收藏确认后执行（调模型 + 写词汇表），由 AppDelegate 实现。
+    var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
     /// 🔊 朗读开关（选中原文 / 模型输出），由内部 SpeechService 实现。
     private let speech = SpeechService()
 
@@ -69,21 +79,36 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         let host = PanelHostingView(rootView: PromptPanelView(
             model: model,
             onActivate: { [weak self] command in _ = self?.handle(command) },
-            onAddPrompt: { [weak self] title, keywords, content in
+            onAddPrompt: { [weak self] title, keywords, content, group, category in
                 // 不能写 `self?.onAddPrompt(...) ?? "保存失败"`：optional chaining 会把结果包成
                 // String??，?? 只解一层，成功(nil) 会被错翻成 "保存失败"（实测踩坑）
                 guard let self else { return "保存失败" }
-                return self.onAddPrompt(title, keywords, content)
+                return self.onAddPrompt(title, keywords, content, group, category)
             },
-            onUpdatePrompt: { [weak self] original, title, keywords, content in
+            onUpdatePrompt: { [weak self] original, title, keywords, content, group, category in
                 guard let self else { return "保存失败" }
-                return self.onUpdatePrompt(original, title, keywords, content)
+                return self.onUpdatePrompt(original, title, keywords, content, group, category)
             },
             onDeletePrompt: { [weak self] id in
                 guard let self else { return "删除失败" }
                 return self.onDeletePrompt(id)
             },
             onRunPrompt: { [weak self] prompt in self?.onRunPrompt(prompt) },
+            onToggleFavorite: { [weak self] id in self?.onToggleFavorite(id) },
+            // 这三个回调成功都返回 nil：必须 guard 解包，不能 `self?.f(...) ?? "错误"`
+            // （可选链把 String? 包成 String??，?? 只解一层，成功会被错翻成错误文案）
+            onBatchEdit: { [weak self] edit in
+                guard let self else { return "配置不可用" }
+                return self.onBatchEdit(edit)
+            },
+            onCreateGroup: { [weak self] name in
+                guard let self else { return "配置不可用" }
+                return self.onCreateGroup(name)
+            },
+            onCreateCategory: { [weak self] name, group in
+                guard let self else { return "配置不可用" }
+                return self.onCreateCategory(name, group)
+            },
             onGenerateKeywords: { [weak self] content, completion in
                 self?.onGenerateKeywords(content, completion) ?? completion([])
             },
@@ -98,7 +123,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             onFavorite: { [weak self] source, explanation, phonetic, completion in
                 guard let self else { completion(.failed("收藏失败")); return }
                 self.onFavorite(source, explanation, phonetic, completion)
-            }
+            },
+            onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) }
         ))
         // 透明标题栏区域默认算作安全区，内容会让出这一条，露出白色窗口底色；让内容铺满整个窗口
         host.safeAreaRegions = []
@@ -109,15 +135,23 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     }
 
     func show(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
-              selectionSourceApp: String? = nil) {
+              selectionSourceApp: String? = nil, favorites: Set<String> = [],
+              declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:]) {
         // 打开时读一次剪贴板可跑性：空剪贴板 ✨ 直接禁用，误触不再弹橙色警告（引导进 tooltip）
         model.clipboardHasText = (NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         model.prepare(mode: mode, prompts: prompts, frecency: frecency, notice: notice,
-                      selectionSourceApp: selectionSourceApp)
+                      selectionSourceApp: selectionSourceApp, favorites: favorites,
+                      declaredGroups: declaredGroups, declaredCategories: declaredCategories)
         position()
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
+    }
+
+    private func confirmCapture(_ capture: ExternalCapture) {
+        model.pendingCapture = nil
+        model.notice = "正在生成解释…"
+        onConfirmCapture(capture)
     }
 
     func hide() {
@@ -141,13 +175,26 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     /// 返回 true 表示命令已处理（事件吞掉），false 表示当前场景不适用（放行给输入控件）。
     @discardableResult
     private func handle(_ command: PanelCommand) -> Bool {
-        // 表单模式（新增/编辑）：Esc 关闭表单回到列表；其余按键（回车、↑↓、←）交给表单控件
+        // 表单模式（新增/编辑/分组管理）：Esc 关闭表单回到列表；其余按键（回车、↑↓、←）交给表单控件
         if model.isFormActive {
             if command == .close {
                 model.dismissForm()
                 return true
             }
             return false
+        }
+        // 外部收藏确认条：↩ 确认、Esc 只取消确认条（不关面板），其余按键照常
+        if model.pendingCapture != nil {
+            switch command {
+            case .paste, .copy:
+                if let capture = model.pendingCapture { confirmCapture(capture) }
+                return true
+            case .close:
+                model.pendingCapture = nil
+                return true
+            default:
+                break
+            }
         }
         switch command {
         case .moveUp:
@@ -179,6 +226,22 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             // ← 只在结果/生成中阶段有意义（动作面板或 ✨ 跑模型）；列表与搜索框里放行（光标移动）
             guard model.phase != .choosing, model.mode != .prompts || model.runningPrompt != nil else { return false }
             handleBackFromResult()
+            return true
+        case .cycleGroup:
+            // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）
+            guard model.mode == .prompts, model.phase == .choosing, model.hasGroups else { return false }
+            model.cycleGroup()
+            return true
+        case .cycleCategory(let delta):
+            // [ / ] 分类循环：当前分组有分类才生效
+            guard model.mode == .prompts, model.phase == .choosing, !model.groupCategories.isEmpty else { return false }
+            model.cycleCategory(delta)
+            return true
+        case .toggleFavorite:
+            // ⌘D 收藏选中条目：仅提示词面板、选择阶段且有选中项时生效
+            guard model.mode == .prompts, model.phase == .choosing,
+                  let id = model.selected?.prompt.id else { return false }
+            onToggleFavorite(id)
             return true
         }
     }

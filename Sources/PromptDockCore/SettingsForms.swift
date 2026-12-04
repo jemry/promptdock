@@ -168,9 +168,14 @@ public struct PromptForm: Sendable, Equatable {
     public var output: OutputMode?
     /// 空串表示不设置。
     public var system: String
+    /// 分组（spec 6.2）：空串或「常用」表示默认组，不落盘。
+    public var group: String
+    /// 组内分类：空串表示不分类；分组为默认组时忽略。
+    public var category: String
 
     public init(id: String, title: String = "", type: PromptType = .snippet, keywords: String = "", tags: String = "",
-                content: String = "", provider: String = "", model: String = "", output: OutputMode? = nil, system: String = "") {
+                content: String = "", provider: String = "", model: String = "", output: OutputMode? = nil, system: String = "",
+                group: String = "", category: String = "") {
         self.id = id
         self.title = title
         self.type = type
@@ -181,13 +186,16 @@ public struct PromptForm: Sendable, Equatable {
         self.model = model
         self.output = output
         self.system = system
+        self.group = group
+        self.category = category
     }
 
     public init(_ p: Prompt) {
         self.init(id: p.id, title: p.title, type: p.type,
                   keywords: p.keywords.joined(separator: ", "), tags: p.tags.joined(separator: ", "),
                   content: p.content, provider: p.provider ?? "", model: p.model ?? "",
-                  output: p.output, system: p.system ?? "")
+                  output: p.output, system: p.system ?? "",
+                  group: p.group ?? "", category: p.category ?? "")
     }
 
     public static func splitList(_ text: String) -> [String] {
@@ -209,8 +217,17 @@ public struct PromptForm: Sendable, Equatable {
             throw SettingsWriterError("提示词「\(title)」使用的服务「\(provider)」不存在，请改选其他服务")
         }
         let model = self.model.trimmingCharacters(in: .whitespaces)
+        // 分组：空或「常用」= 默认组（不落盘、分类清空），「收藏」是收藏 tab 的保留名
+        let groupName = self.group.trimmingCharacters(in: .whitespaces)
+        guard groupName != PromptGroups.favoritesName else {
+            throw SettingsWriterError("提示词「\(title)」的分组不能叫「\(PromptGroups.favoritesName)」（保留名）")
+        }
+        let group = groupName.isEmpty || groupName == PromptGroups.defaultName ? nil : groupName
+        let categoryName = self.category.trimmingCharacters(in: .whitespaces)
+        let category = group == nil || categoryName.isEmpty ? nil : categoryName
         return Prompt(id: id, title: title, type: type,
-                      keywords: Self.splitList(keywords), tags: Self.splitList(tags), content: content,
+                      keywords: Self.splitList(keywords), tags: Self.splitList(tags),
+                      group: group, category: category, content: content,
                       provider: provider.isEmpty ? nil : provider, model: model.isEmpty ? nil : model,
                       system: system.isEmpty ? nil : system, output: output)
     }

@@ -9,11 +9,28 @@ enum PanelMode: Equatable {
     case actions(selection: String)
 }
 
+/// 顶栏内联输入条已移除（2026-12-03）：分组/分类的新建与重命名统一走 + 表单的两个 Tab。
+
 enum ActionPhase: Equatable {
     case choosing
     case running
     case done
     case failed(String)
+}
+
+/// 浏览器插件经 promptdock://capture 传入的待收藏内容（spec 8.1，2026-12-04）：
+/// 面板顶部显示确认条，用户确认后才调模型并写入词汇表。
+struct ExternalCapture: Equatable {
+    var text: String
+    var context: String
+    var pageURL: String
+    var title: String
+}
+
+/// + 按钮弹出的表单 Tab（spec 8.1，2026-12-03）。
+enum FormTab: Equatable {
+    case addPrompt
+    case manageGroups
 }
 
 @MainActor
@@ -26,12 +43,17 @@ final class PanelModel: ObservableObject {
     @Published private(set) var focusRequest = 0
     /// 面板内嵌「新增提示词」表单（spec 8.1）：true 时主区域切换为表单。
     @Published var addingPrompt = false
+    /// 表单内 Tab：新增提示词 / 分组管理（spec 8.1，2026-12-03）。
+    @Published var formTab: FormTab = .addPrompt
     /// 面板内嵌「编辑提示词」表单（spec 8.1）：非 nil 时主区域切换为表单并回填该条目。
     @Published var editingPrompt: Prompt?
 
     /// 右键「删除」后等待确认的条目（spec 8.1）：非 nil 时面板顶部显示确认条。
     /// 不用 NSAlert / SwiftUI alert：弹窗会让面板失去焦点而自动关闭。
     @Published var pendingDelete: Prompt?
+
+    /// 外部入口待确认的收藏（spec 8.1，2026-12-04）：非 nil 时面板顶部显示确认条，↩ 确认、Esc 取消。
+    @Published var pendingCapture: ExternalCapture?
 
     /// 新增或编辑表单任一激活时为 true：按键路由按表单模式处理。
     var isFormActive: Bool { addingPrompt || editingPrompt != nil }
@@ -40,6 +62,7 @@ final class PanelModel: ObservableObject {
     func dismissForm() {
         addingPrompt = false
         editingPrompt = nil
+        formTab = .addPrompt
     }
 
     @Published private(set) var mode: PanelMode = .prompts
@@ -67,6 +90,85 @@ final class PanelModel: ObservableObject {
     @Published var favoriting = false
     /// 剪贴板是否可 ✨ 直接跑模型：面板打开时读取一次；空剪贴板下 ✨ 禁用（点错不弹警告）。
     @Published var clipboardHasText = false
+    /// 收藏条目的 id 集合（spec 8.1，2026-12-03）：AppDelegate 在每次 show 时从 FavoritesStore 同步，
+    /// ⭐/⌘D 切换后由 AppDelegate 写盘并回写此集合。
+    @Published var favorites: Set<String> = []
+    /// 声明式空分组（DeclaredGroupsStore）：与派生分组合并进 tab 栏（2026-12-03）。
+    @Published private(set) var declaredGroups: [String] = []
+    /// 声明式空分类（DeclaredCategoriesStore，组名 → 分类）：与派生分类合并（2026-12-03）。
+    @Published private(set) var declaredCategories: [String: [String]] = [:]
+
+    /// 声明分组变化后刷新 tab（新增/重命名/删除空分组）。
+    func updateDeclaredGroups(_ groups: [String]) {
+        declaredGroups = groups
+        recompute()
+    }
+
+    /// 声明数据整体刷新（一次批量操作同时动组和分类时用，避免 recompute 两次）。
+    func updateDeclared(groups: [String]?, categories: [String: [String]]?) {
+        if let groups { declaredGroups = groups }
+        if let categories { declaredCategories = categories }
+        recompute()
+    }
+
+    // MARK: 分组与分类（spec 8.1，2026-12-03）
+
+    /// 顶部 tab（首现顺序，「常用」打头）；无分组条目时只有默认组，UI 以 hasGroups 隐藏分组栏。
+    @Published private(set) var groupTabs: [String] = []
+    /// 当前分组的分类列表（首现顺序）；「常用」组与无分类的分组为空。
+    @Published private(set) var groupCategories: [String] = []
+    /// 当前分组。热重载后组可能消失，recompute 里会纠回默认组。
+    @Published private(set) var activeGroup = PromptGroups.defaultName
+    /// 当前分类；nil = 该组全部。
+    @Published private(set) var activeCategory: String?
+    /// 当前范围零命中且有关键词：兜底显示该 type 全部条目的匹配，列表上方提示。
+    @Published private(set) var fallbackActive = false
+
+    /// 是否显示分组栏：存在至少一个显式分组。
+    var hasGroups: Bool { groupTabs.count > 1 }
+
+    /// 分组/分类下的条目数（tab 与 chips 的计数角标）。
+    func count(inGroup group: String, category: String? = nil) -> Int {
+        let wanted: PromptType = mode == .prompts ? .snippet : .action
+        let visible = allPrompts.filter { $0.type == wanted }
+        if group == PromptGroups.favoritesName {
+            return PromptGroups.filterFavorites(visible, ids: favorites).count
+        }
+        return PromptGroups.filter(visible, group: group, category: category).count
+    }
+
+    /// 指定分组的分类列表（含声明空分类）：条目右键「移动到」与表单分类下拉共用。
+    func categories(inGroup group: String) -> [String] {
+        let wanted: PromptType = mode == .prompts ? .snippet : .action
+        return PromptGroups.categories(of: allPrompts.filter { $0.type == wanted },
+                                       group: group, declared: declaredCategories[group] ?? [])
+    }
+
+    func selectGroup(_ group: String) {
+        guard group != activeGroup else { return }
+        activeGroup = group
+        activeCategory = nil
+        recompute()
+    }
+
+    func selectCategory(_ category: String?) {
+        guard category != activeCategory else { return }
+        activeCategory = category
+        recompute()
+    }
+
+    /// ⇥ 下一个分组（循环）。
+    func cycleGroup() {
+        guard let index = groupTabs.firstIndex(of: activeGroup) else { return }
+        selectGroup(groupTabs[(index + 1) % groupTabs.count])
+    }
+
+    /// [ / ] 切换分类（nil=全部 参与循环）。
+    func cycleCategory(_ delta: Int) {
+        let options: [String?] = [nil] + groupCategories
+        guard let index = options.firstIndex(where: { $0 == activeCategory }) else { return }
+        selectCategory(options[(index + delta + options.count) % options.count])
+    }
 
     private var allPrompts: [Prompt] = []
     private var frecency: [String: Double] = [:]
@@ -102,12 +204,16 @@ final class PanelModel: ObservableObject {
     }
 
     func prepare(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
-                 selectionSourceApp: String? = nil) {
+                 selectionSourceApp: String? = nil, favorites: Set<String> = [],
+                 declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:]) {
         self.mode = mode
         self.selectionSourceApp = selectionSourceApp
         self.allPrompts = prompts
         self.frecency = frecency
         self.notice = notice
+        self.favorites = favorites
+        self.declaredGroups = declaredGroups
+        self.declaredCategories = declaredCategories
         phase = .choosing
         output = ""
         activePrompt = nil
@@ -119,6 +225,10 @@ final class PanelModel: ObservableObject {
         addingPrompt = false
         editingPrompt = nil
         pendingDelete = nil
+        pendingCapture = nil
+        activeGroup = PromptGroups.defaultName
+        activeCategory = nil
+        fallbackActive = false
         query = ""          // 触发 recompute
         recompute()
         focusRequest += 1
@@ -127,6 +237,12 @@ final class PanelModel: ObservableObject {
     func update(prompts: [Prompt]) {
         allPrompts = prompts
         recompute()
+    }
+
+    /// 外部入口指定了动作 id 时预选该条（spec 8.1，2026-12-04）：只选中不执行，↩ 才执行。
+    func preselect(promptID: String) {
+        guard let index = results.firstIndex(where: { $0.prompt.id == promptID }) else { return }
+        selection = index
     }
 
     func move(_ delta: Int) {
@@ -172,10 +288,39 @@ final class PanelModel: ObservableObject {
     private func recompute() {
         let wanted: PromptType = mode == .prompts ? .snippet : .action
         let visible = allPrompts.filter { $0.type == wanted }
-        // 输入回退模式不过滤：输入框承载待处理内容，动作列表始终全量可选
-        results = isInputFallbackMode
-            ? Matcher.rank(prompts: visible, frecency: frecency, query: "")
-            : Matcher.rank(prompts: visible, frecency: frecency, query: query)
+        fallbackActive = false
+
+        guard mode == .prompts else {
+            // 输入回退模式不过滤：输入框承载待处理内容，动作列表始终全量可选
+            results = isInputFallbackMode
+                ? Matcher.rank(prompts: visible, frecency: frecency, query: "")
+                : Matcher.rank(prompts: visible, frecency: frecency, query: query)
+            selection = 0
+            return
+        }
+
+        // 分组只在提示词面板生效：tab/分类随数据派生，热重载后当前组消失则纠回默认组
+        groupTabs = PromptGroups.tabs(of: visible, favorites: favorites, declared: declaredGroups)
+        if !groupTabs.contains(activeGroup) { activeGroup = PromptGroups.defaultName }
+        groupCategories = PromptGroups.categories(of: visible, group: activeGroup,
+                                                  declared: declaredCategories[activeGroup] ?? [])
+        if let category = activeCategory, !groupCategories.contains(category) { activeCategory = nil }
+
+        // 收藏 tab 跨分组混合显示；其余 tab 按组 + 分类过滤
+        let scoped: [Prompt]
+        if activeGroup == PromptGroups.favoritesName {
+            scoped = PromptGroups.filterFavorites(visible, ids: favorites)
+        } else {
+            scoped = PromptGroups.filter(visible, group: activeGroup, category: activeCategory)
+        }
+        let ranked = Matcher.rank(prompts: scoped, frecency: frecency, query: query)
+        if !query.isEmpty, ranked.isEmpty, hasGroups {
+            // 范围兜底（spec 8.1）：当前组/分类零命中时退回该 type 全部条目，fallbackActive 提示
+            results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
+            fallbackActive = !results.isEmpty
+        } else {
+            results = ranked
+        }
         selection = 0
     }
 }

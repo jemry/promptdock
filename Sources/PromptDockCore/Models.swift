@@ -21,6 +21,10 @@ public struct Prompt: Sendable, Equatable, Identifiable {
     public var type: PromptType
     public var keywords: [String]
     public var tags: [String]
+    /// 面板顶部分组 tab（spec 6.2，2026-12-03）；nil 归入 PromptGroups.defaultName。
+    public var group: String?
+    /// 组内二级分类（tab 下方 chips）；nil 表示组内不分类。
+    public var category: String?
     public var content: String
     public var provider: String?
     public var model: String?
@@ -29,7 +33,8 @@ public struct Prompt: Sendable, Equatable, Identifiable {
 
     public init(
         id: String, title: String, type: PromptType = .snippet,
-        keywords: [String] = [], tags: [String] = [], content: String,
+        keywords: [String] = [], tags: [String] = [],
+        group: String? = nil, category: String? = nil, content: String,
         provider: String? = nil, model: String? = nil, system: String? = nil, output: OutputMode? = nil
     ) {
         self.id = id
@@ -37,6 +42,8 @@ public struct Prompt: Sendable, Equatable, Identifiable {
         self.type = type
         self.keywords = keywords
         self.tags = tags
+        self.group = group
+        self.category = category
         self.content = content
         self.provider = provider
         self.model = model

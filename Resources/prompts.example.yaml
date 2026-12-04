@@ -64,6 +64,15 @@ prompts:
     content: |
       分析最近 {{7}} 天里最慢的 PR，找出可以优化的地方。
 
+  # group / category（可选）：面板顶部分组 tab；无 group 的条目归入「常用」
+  - id: im-slim
+    title: 十倍瘦身
+    group: 想象力
+    category: 极限量化
+    keywords: [瘦身, 缩小, 精简]
+    content: |
+      把当前项目整体缩小 10 倍——代码量、依赖数、文件数全部压缩。给我一份瘦身清单：砍什么、合并什么、重写什么，每项标预计砍掉的比例。
+
   # action：选中文字后按 ⌥⇧Space 执行。{selection} 会被替换为选中的文字
   # output：replace 回车替换原文（默认）/ copy 完成后自动复制 / show 只显示
   - id: polish-zh
