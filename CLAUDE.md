@@ -37,6 +37,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | Ollama 的 OpenAI 兼容接口里 `think: false` 不生效 | 关闭思考要用 `extra_body: {reasoning_effort: none}`；DeepSeek 用 `{thinking: {type: disabled}}` |
 | SwiftUI 输入框获得焦点时会把同样的值写回绑定，`query` 的 didSet 无条件重排会把选中项冲回第 1 条（外部入口 `run=` 预选失效，2026-12-07 实测） | `PanelModel.query` 只在值变化时重排；需要强制刷新就显式调 `recompute()` |
 | qwen3.8 在关闭思考（`reasoning_effort: none`）时偶尔把思考内容漏进正文：同一段 JSON 输出两遍，中间夹 `</think>`（2026-12-07 实测） | 解析模型的结构化输出用 `ScheduleDraftParser.firstJSONObject`：先截掉 `</think>` 之前的内容，再按括号配对取第一个能解析的对象 |
+| SwiftUI 会在拆掉子视图之前再读一次它的 Binding：确认卡的绑定里强制解包 `model.scheduleDraft!`，面板复位清空草稿时直接崩溃（2026-12-07，崩溃报告 `~/Library/Logs/DiagnosticReports/PromptDock-*.ips`） | 自定义 `Binding` 的 get 里不能强制解包会被清空的状态，退回渲染时的快照；排查闪退先看 DiagnosticReports |
 | 日历/提醒事项授权框会抢焦点，面板失焦即关闭会丢掉确认卡 | 申请权限期间设 `panel.suspendAutoHide = true`，结束后 `panel.refocus()`。授权同样跟着签名走，必须 `make install` |
 | CLT 升级后 `make test` 报 `no such module 'Testing'` 或 `lib_TestingInterop.dylib` 加载失败：CLT 把 Swift Testing 拆到了非常规路径，rpath 没盖到（2026-12-03 实测） | 用下面的命令跑，或装完整 Xcode 后 `xcode-select -s`：`F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks; L=/Library/Developer/CommandLineTools/Library/Developer/usr/lib; SDKROOT="$(xcrun --show-sdk-path)" DYLD_LIBRARY_PATH="$F:$L" swift test -Xswiftc -F -Xswiftc "$F" -Xlinker -F -Xlinker "$F" -Xlinker -rpath -Xlinker "$F" -Xlinker -rpath -Xlinker "$L"` |
 

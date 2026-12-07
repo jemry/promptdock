@@ -13,10 +13,14 @@ struct ScheduleCardView: View {
     private var calendar: Calendar { .current }
     private var locked: Bool { model.scheduleSaved != nil || model.scheduleBusy }
 
-    private func draftBinding<T>(_ get: @escaping (ScheduleDraft) -> T,
+    /// 草稿字段的绑定。读取不能强制解包：面板复位（重开面板、返回列表）会先把草稿清成 nil，
+    /// 卡片里的输入框在被拆掉前 SwiftUI 还会再读一次绑定，强制解包会直接崩溃（2026-12-07 崩溃报告实测）。
+    /// 此时退回渲染时的快照，写入则忽略。
+    private func draftBinding<T>(_ snapshot: ScheduleDraft,
+                                 _ get: @escaping (ScheduleDraft) -> T,
                                  _ set: @escaping (ScheduleDraft, T) -> ScheduleDraft) -> Binding<T> {
         Binding(
-            get: { get(model.scheduleDraft!) },
+            get: { get(model.scheduleDraft ?? snapshot) },
             set: { value in
                 guard let draft = model.scheduleDraft else { return }
                 model.scheduleDraft = set(draft, value)
@@ -30,7 +34,7 @@ struct ScheduleCardView: View {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
                     GridRow {
                         label("标题")
-                        TextField("标题", text: draftBinding({ $0.title }, { d, v in var d = d; d.title = v; return d }))
+                        TextField("标题", text: draftBinding(draft, { $0.title }, { d, v in var d = d; d.title = v; return d }))
                             .textFieldStyle(.roundedBorder)
                             .focused($titleFocused)
                     }
@@ -117,11 +121,11 @@ struct ScheduleCardView: View {
         case .event:
             HStack(spacing: 8) {
                 let parts: DatePickerComponents = draft.allDay ? [.date] : [.date, .hourAndMinute]
-                DatePicker("", selection: draftBinding({ $0.start ?? Date() }, { d, v in d.withStart(v) }),
+                DatePicker("", selection: draftBinding(draft, { $0.start ?? Date() }, { d, v in d.withStart(v) }),
                            displayedComponents: parts)
                     .labelsHidden().datePickerStyle(.field)
                 Text("–").foregroundStyle(.secondary)
-                DatePicker("", selection: draftBinding(
+                DatePicker("", selection: draftBinding(draft, 
                     { d in
                         let end = d.end ?? Date()
                         // 全天的 end 存的是次日零点，界面显示包含在内的结束日
@@ -129,20 +133,20 @@ struct ScheduleCardView: View {
                     },
                     { d, v in d.withEnd(v, calendar: calendar) }), displayedComponents: parts)
                     .labelsHidden().datePickerStyle(.field)
-                Toggle("全天", isOn: draftBinding({ $0.allDay }, { d, v in
+                Toggle("全天", isOn: draftBinding(draft, { $0.allDay }, { d, v in
                     d.withAllDay(v, calendar: calendar, defaultDurationMinutes: model.scheduleDurationMinutes)
                 }))
                 .toggleStyle(.checkbox)
             }
         case .reminder:
             HStack(spacing: 8) {
-                Toggle("日期", isOn: draftBinding({ $0.due != nil }, { d, v in d.withDue(v, calendar: calendar, now: Date()) }))
+                Toggle("日期", isOn: draftBinding(draft, { $0.due != nil }, { d, v in d.withDue(v, calendar: calendar, now: Date()) }))
                     .toggleStyle(.checkbox)
                 if draft.due != nil {
-                    DatePicker("", selection: draftBinding({ $0.due ?? Date() }, { d, v in var d = d; d.due = v; return d }),
+                    DatePicker("", selection: draftBinding(draft, { $0.due ?? Date() }, { d, v in var d = d; d.due = v; return d }),
                                displayedComponents: draft.dueHasTime ? [.date, .hourAndMinute] : [.date])
                         .labelsHidden().datePickerStyle(.field)
-                    Toggle("指定时间", isOn: draftBinding({ $0.dueHasTime }, { d, v in d.withDueTime(v, calendar: calendar) }))
+                    Toggle("指定时间", isOn: draftBinding(draft, { $0.dueHasTime }, { d, v in d.withDueTime(v, calendar: calendar) }))
                         .toggleStyle(.checkbox)
                 }
             }
