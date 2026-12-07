@@ -43,6 +43,10 @@ struct PromptPanelView: View {
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
     /// 外部收藏确认条的「收藏」按钮（与 ↩ 同一路径）。
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
+    /// 日程确认卡（spec 9.9）：类型切换、写入、撤销。
+    var onToggleScheduleKind: () -> Void = {}
+    var onConfirmSchedule: () -> Void = {}
+    var onUndoSchedule: () -> Void = {}
 
     @FocusState private var searchFocused: Bool
     @FocusState private var addTitleFocused: Bool
@@ -70,6 +74,8 @@ struct PromptPanelView: View {
         (isActionMode || model.runningPrompt != nil) && model.phase != .choosing
     }
     private var isEditing: Bool { model.editingPrompt != nil }
+    /// 日程动作（output: schedule）的结果阶段：解析中、确认卡、失败。
+    private var isScheduleResult: Bool { showsResult && model.activeOutputMode == .schedule }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -94,7 +100,10 @@ struct PromptPanelView: View {
             if !isActionMode && !showsResult && !model.isFormActive && model.hasGroups { groupBar }
             if model.fallbackActive && !showsResult && !model.isFormActive { fallbackBar }
             hairline
-            if showsResult {
+            if model.isScheduleCard {
+                ScheduleCardView(model: model, onToggleKind: onToggleScheduleKind,
+                                 onConfirm: onConfirmSchedule, onUndo: onUndoSchedule)
+            } else if showsResult {
                 resultBody
             } else if model.isFormActive {
                 promptForm
@@ -558,19 +567,21 @@ struct PromptPanelView: View {
 
     private var resultHeader: some View {
         HStack(spacing: 10) {
-            Image(systemName: "wand.and.stars").foregroundStyle(.secondary)
+            Image(systemName: isScheduleResult ? "calendar.badge.plus" : "wand.and.stars").foregroundStyle(.secondary)
             Text(model.activePrompt?.title ?? "").font(.system(size: 18, weight: .medium))
             Text(model.activeTargetLabel).font(.caption).foregroundStyle(.secondary)
             Spacer()
             switch model.phase {
             case .running:
                 ProgressView().controlSize(.small)
-                Text(model.isThinking && model.output.isEmpty ? "思考中…" : "生成中…").foregroundStyle(.secondary)
+                Text(isScheduleResult ? "解析中…" : model.isThinking && model.output.isEmpty ? "思考中…" : "生成中…")
+                    .foregroundStyle(.secondary)
             case .done:
                 // 克制版状态标签（用户选定方向）：小圆点示状态色，文字用次级灰
                 HStack(spacing: 4) {
-                    Circle().fill(Color.green).frame(width: 4, height: 4)
-                    Text("完成")
+                    Circle().fill(isScheduleResult && model.scheduleSaved == nil ? Color.orange : Color.green)
+                        .frame(width: 4, height: 4)
+                    Text(isScheduleResult ? (model.scheduleSaved == nil ? "待确认" : "已写入") : "完成")
                 }
                 .font(.caption.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -595,10 +606,17 @@ struct PromptPanelView: View {
                     if case .failed(let message) = model.phase {
                         Text(message).foregroundStyle(.red).padding(.bottom, 8)
                     }
+                    if isScheduleResult && model.phase == .running {
+                        // 日程解析中不显示原始 JSON：只显示原文供核对
+                        Text("正在把下面的内容解析成日程或待办…").foregroundStyle(.secondary).padding(.bottom, 6)
+                        Text(model.activeInput).foregroundStyle(.secondary)
+                    } else {
                     Text(model.output)
                         .font(.system(size: 14))
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .foregroundStyle(isScheduleResult ? .secondary : .primary)
+                    }
                     Color.clear.frame(height: 1).id("bottom")
                 }
                 .padding(16)
@@ -1082,7 +1100,7 @@ struct PromptPanelView: View {
         HStack {
             Text(footerLeft).foregroundStyle(.secondary)
             Spacer()
-            if showsResult {
+            if showsResult && !isScheduleResult {
                 favoriteButton
                     .padding(.trailing, 12)
                 phoneticText
@@ -1130,7 +1148,10 @@ struct PromptPanelView: View {
     }
 
     private var footerLeft: String {
-        showsResult ? "\(model.output.count) 字" : "\(model.results.count) 条"
+        if isScheduleResult {
+            return model.scheduleDraft.map { $0.kind == .event ? "日程" : "待办" } ?? "日程"
+        }
+        return showsResult ? "\(model.output.count) 字" : "\(model.results.count) 条"
     }
 
     private var footerHints: String {
@@ -1151,6 +1172,10 @@ struct PromptPanelView: View {
             case .replace: return "↩ 替换原文    ⌘↩ 复制    esc 关闭"
             case .copy: return "已复制到剪贴板    esc 关闭"
             case .show: return "↩ 复制    esc 关闭"
+            case .schedule:
+                return model.scheduleSaved == nil
+                    ? "↩ 写入    ⇥ 日程/待办    ← 返回    esc 关闭"
+                    : "⌘Z 撤销    ↩ 关闭    esc 关闭"
             }
         }
     }

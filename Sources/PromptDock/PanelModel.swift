@@ -35,7 +35,8 @@ enum FormTab: Equatable {
 
 @MainActor
 final class PanelModel: ObservableObject {
-    @Published var query = "" { didSet { recompute() } }
+    /// 只在内容真的变化时重排：输入框获得焦点时会把同样的值写回一次，无条件重排会冲掉外部入口的预选（2026-12-07 实测）。
+    @Published var query = "" { didSet { if query != oldValue { recompute() } } }
     @Published private(set) var results: [RankedPrompt] = []
     @Published var selection = 0
     @Published var notice: String?
@@ -97,6 +98,37 @@ final class PanelModel: ObservableObject {
     @Published private(set) var declaredGroups: [String] = []
     /// 声明式空分类（DeclaredCategoriesStore，组名 → 分类）：与派生分类合并（2026-12-03）。
     @Published private(set) var declaredCategories: [String: [String]] = [:]
+
+    // MARK: 日程确认卡（spec 9.9）
+
+    /// 模型解析出的草稿：非 nil 且 phase == .done 时显示确认卡。
+    @Published var scheduleDraft: ScheduleDraft?
+    /// 当前类型可写的日历 / 清单（未授权时为空，只显示「系统默认」）。
+    @Published var scheduleOptions: [ScheduleCalendarOption] = []
+    /// 选中的日历 id；"" = 系统默认。
+    @Published var scheduleCalendarID = ""
+    /// 系统默认日历名（已授权时显示在「系统默认」后面）。
+    @Published var scheduleDefaultTitle: String?
+    /// 日程提前提醒分钟数（ScheduleSettings.noAlert = 不提醒）。
+    @Published var scheduleAlert = 15
+    /// 已写入：卡片只读，⌘Z 撤销。
+    @Published var scheduleSaved: SavedSchedule?
+    /// settings.schedule.default_duration：全天开关切回定时时用。
+    var scheduleDurationMinutes = 60
+    /// 写入或申请权限中：防重复提交。
+    @Published var scheduleBusy = false
+
+    /// 确认卡阶段（含已写入）。
+    var isScheduleCard: Bool { activeOutputMode == .schedule && phase == .done && scheduleDraft != nil }
+
+    private func resetSchedule() {
+        scheduleDraft = nil
+        scheduleOptions = []
+        scheduleCalendarID = ""
+        scheduleDefaultTitle = nil
+        scheduleSaved = nil
+        scheduleBusy = false
+    }
 
     /// 声明分组变化后刷新 tab（新增/重命名/删除空分组）。
     func updateDeclaredGroups(_ groups: [String]) {
@@ -222,6 +254,7 @@ final class PanelModel: ObservableObject {
         favorited = false
         favoriting = false
         activeInput = ""
+        resetSchedule()
         addingPrompt = false
         editingPrompt = nil
         pendingDelete = nil
@@ -229,6 +262,8 @@ final class PanelModel: ObservableObject {
         activeGroup = PromptGroups.defaultName
         activeCategory = nil
         fallbackActive = false
+        results = []        // 输入回退模式会保留已选动作，重开面板不能沿用上一次的选中项
+        selection = 0
         query = ""          // 触发 recompute
         recompute()
         focusRequest += 1
@@ -260,6 +295,7 @@ final class PanelModel: ObservableObject {
         phonetic = nil
         favorited = false
         favoriting = false
+        resetSchedule()
         phase = .running
     }
 
@@ -280,6 +316,7 @@ final class PanelModel: ObservableObject {
         favorited = false
         favoriting = false
         activeInput = ""
+        resetSchedule()
         notice = nil
         query = ""          // 触发 recompute，列表回到完整动作列表
         focusRequest += 1
@@ -292,10 +329,15 @@ final class PanelModel: ObservableObject {
 
         guard mode == .prompts else {
             // 输入回退模式不过滤：输入框承载待处理内容，动作列表始终全量可选
-            results = isInputFallbackMode
-                ? Matcher.rank(prompts: visible, frecency: frecency, query: "")
-                : Matcher.rank(prompts: visible, frecency: frecency, query: query)
-            selection = 0
+            if isInputFallbackMode {
+                // 列表不随输入变化，保留已选动作（菜单「新建日程…」预选后边打字边保持，spec 9.9）
+                let keep = selected?.prompt.id
+                results = Matcher.rank(prompts: visible, frecency: frecency, query: "")
+                selection = keep.flatMap { id in results.firstIndex { $0.prompt.id == id } } ?? 0
+            } else {
+                results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
+                selection = 0
+            }
             return
         }
 

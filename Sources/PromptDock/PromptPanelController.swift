@@ -59,6 +59,12 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
     /// 外部入口收藏确认后执行（调模型 + 写词汇表），由 AppDelegate 实现。
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
+    /// 日程确认卡 ⇥ / 类型切换按钮：日程 ↔ 待办（spec 9.9），由 AppDelegate 实现（需要设置与日历列表）。
+    var onToggleScheduleKind: () -> Void = {}
+    /// 日程确认卡 ⌘Z / 撤销按钮：删除刚写入的一条。
+    var onUndoSchedule: () -> Void = {}
+    /// 系统授权框弹出期间为 true：面板失焦不关闭，避免丢掉确认卡（spec 9.9）。
+    var suspendAutoHide = false
     /// 🔊 朗读开关（选中原文 / 模型输出），由内部 SpeechService 实现。
     private let speech = SpeechService()
 
@@ -124,7 +130,10 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 guard let self else { completion(.failed("收藏失败")); return }
                 self.onFavorite(source, explanation, phonetic, completion)
             },
-            onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) }
+            onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) },
+            onToggleScheduleKind: { [weak self] in self?.onToggleScheduleKind() },
+            onConfirmSchedule: { [weak self] in self?.onCommand(.paste) },
+            onUndoSchedule: { [weak self] in self?.onUndoSchedule() }
         ))
         // 透明标题栏区域默认算作安全区，内容会让出这一条，露出白色窗口底色；让内容铺满整个窗口
         host.safeAreaRegions = []
@@ -154,6 +163,12 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         onConfirmCapture(capture)
     }
 
+    /// 授权框关闭后把焦点拿回面板。
+    func refocus() {
+        guard panel.isVisible else { return }
+        panel.makeKeyAndOrderFront(nil)
+    }
+
     func hide() {
         guard panel.isVisible else { return }
         panel.orderOut(nil)
@@ -169,7 +184,10 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     // 失去焦点（点到别处）时关闭
     nonisolated func windowDidResignKey(_ notification: Notification) {
-        MainActor.assumeIsolated { hide() }
+        MainActor.assumeIsolated {
+            guard !suspendAutoHide else { return }
+            hide()
+        }
     }
 
     /// 返回 true 表示命令已处理（事件吞掉），false 表示当前场景不适用（放行给输入控件）。
@@ -225,7 +243,14 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         case .back:
             // ← 只在结果/生成中阶段有意义（动作面板或 ✨ 跑模型）；列表与搜索框里放行（光标移动）
             guard model.phase != .choosing, model.mode != .prompts || model.runningPrompt != nil else { return false }
+            // 日程确认卡里正在编辑标题等输入框时，← 是移动光标
+            if model.isScheduleCard, panel.firstResponder is NSTextView { return false }
             handleBackFromResult()
+            return true
+        case .cycleGroup where model.isScheduleCard:
+            // 日程确认卡：⇥ 切换日程 / 待办；已写入后不可改
+            guard model.scheduleSaved == nil, !model.scheduleBusy else { return true }
+            onToggleScheduleKind()
             return true
         case .cycleGroup:
             // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）
@@ -242,6 +267,11 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             guard model.mode == .prompts, model.phase == .choosing,
                   let id = model.selected?.prompt.id else { return false }
             onToggleFavorite(id)
+            return true
+        case .undo:
+            // ⌘Z 只在日程已写入时生效，其余场景交给输入框（文本撤销）
+            guard model.isScheduleCard, model.scheduleSaved != nil, !model.scheduleBusy else { return false }
+            onUndoSchedule()
             return true
         }
     }

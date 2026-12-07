@@ -150,6 +150,18 @@ public enum ConfigWriter {
         if let dir = s.vocabulary.dir { vocabulary.append(("dir", str(dir))) }
         if s.vocabulary.split != .month { vocabulary.append(("split", str(s.vocabulary.split.rawValue))) }
         if !vocabulary.isEmpty { pairs.append(("vocabulary", map(vocabulary))) }
+        // 日程配置（spec 9.9）同理：只写非默认值
+        let defaults = ScheduleSettings()
+        var schedule: [(Node, Node)] = []
+        if let v = s.schedule.calendar { schedule.append(("calendar", str(v))) }
+        if let v = s.schedule.reminderList { schedule.append(("reminder_list", str(v))) }
+        if s.schedule.defaultDurationMinutes != defaults.defaultDurationMinutes {
+            schedule.append(("default_duration", Node(String(s.schedule.defaultDurationMinutes))))
+        }
+        if s.schedule.alertMinutes != defaults.alertMinutes {
+            schedule.append(("alert_minutes", Node(String(s.schedule.alertMinutes))))
+        }
+        if !schedule.isEmpty { pairs.append(("schedule", map(schedule))) }
         return try Yams.serialize(node: map([("settings", map(pairs))]), indent: 2, width: -1, allowUnicode: true)
     }
 

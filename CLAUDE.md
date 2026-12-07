@@ -35,6 +35,9 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | NSHostingView 把透明标题栏算作安全区，顶部会露出一条白边 | 面板设置了 `safeAreaRegions = []` |
 | 终端没有辅助功能权限，没法模拟点击或按键 | 用 URL scheme 打开界面后截图验证：`open "promptdock://panel"`、`open "promptdock://actions"`（动作面板，会先读前台应用选区）、`open "promptdock://settings?tab=general|providers|prompts"`，再用 `CGWindowListCopyWindowInfo` 找窗口号，`screencapture -l <id>` 截图 |
 | Ollama 的 OpenAI 兼容接口里 `think: false` 不生效 | 关闭思考要用 `extra_body: {reasoning_effort: none}`；DeepSeek 用 `{thinking: {type: disabled}}` |
+| SwiftUI 输入框获得焦点时会把同样的值写回绑定，`query` 的 didSet 无条件重排会把选中项冲回第 1 条（外部入口 `run=` 预选失效，2026-12-07 实测） | `PanelModel.query` 只在值变化时重排；需要强制刷新就显式调 `recompute()` |
+| qwen3.8 在关闭思考（`reasoning_effort: none`）时偶尔把思考内容漏进正文：同一段 JSON 输出两遍，中间夹 `</think>`（2026-12-07 实测） | 解析模型的结构化输出用 `ScheduleDraftParser.firstJSONObject`：先截掉 `</think>` 之前的内容，再按括号配对取第一个能解析的对象 |
+| 日历/提醒事项授权框会抢焦点，面板失焦即关闭会丢掉确认卡 | 申请权限期间设 `panel.suspendAutoHide = true`，结束后 `panel.refocus()`。授权同样跟着签名走，必须 `make install` |
 | CLT 升级后 `make test` 报 `no such module 'Testing'` 或 `lib_TestingInterop.dylib` 加载失败：CLT 把 Swift Testing 拆到了非常规路径，rpath 没盖到（2026-12-03 实测） | 用下面的命令跑，或装完整 Xcode 后 `xcode-select -s`：`F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks; L=/Library/Developer/CommandLineTools/Library/Developer/usr/lib; SDKROOT="$(xcrun --show-sdk-path)" DYLD_LIBRARY_PATH="$F:$L" swift test -Xswiftc -F -Xswiftc "$F" -Xlinker -F -Xlinker "$F" -Xlinker -rpath -Xlinker "$F" -Xlinker -rpath -Xlinker "$L"` |
 
 ## 约定

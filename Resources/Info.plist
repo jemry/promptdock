@@ -31,6 +31,10 @@
             </array>
         </dict>
     </array>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>把你确认过的日程写入系统日历，并支持撤销刚写入的日程。</string>
+    <key>NSRemindersFullAccessUsageDescription</key>
+    <string>把你确认过的待办写入提醒事项，并支持撤销刚写入的待办。</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

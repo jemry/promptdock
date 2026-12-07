@@ -144,6 +144,18 @@ public enum PromptLibraryParser {
                 }
             }
         }
+        if let schedule = dict["schedule"] as? [String: Any] {
+            if let v = optionalText(schedule["calendar"]) { settings.schedule.calendar = v }
+            if let v = optionalText(schedule["reminder_list"]) { settings.schedule.reminderList = v }
+            if let v = schedule["default_duration"] {
+                if let n = v as? Int, n > 0 { settings.schedule.defaultDurationMinutes = n }
+                else { warnings.append(LoadWarning("settings.schedule.default_duration 必须是正整数（分钟），已使用默认值 60")) }
+            }
+            if let v = schedule["alert_minutes"] {
+                if let n = v as? Int, n >= 0 || n == ScheduleSettings.noAlert { settings.schedule.alertMinutes = n }
+                else { warnings.append(LoadWarning("settings.schedule.alert_minutes 必须是 ≥0 的整数（-1 表示不提醒），已使用默认值 15")) }
+            }
+        }
         return settings
     }
 

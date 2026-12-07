@@ -22,6 +22,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let panel = PromptPanelController()
     private let settingsWindow = SettingsWindowController()
     private let historyWindow = HistoryWindowController()
+    /// 系统日历 / 提醒事项（spec 9.9）。
+    private let calendarService = CalendarService()
     /// 调用历史存储（懒加载，打开失败只记日志不影响主流程）。
     private var historyStore: HistoryStore?
     private var watcher: FileWatcher?
@@ -84,6 +86,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return self.deletePromptFromPanel(id: id)
         }
         panel.onBackFromResult = { [weak self] in self?.cancelAction() }
+        panel.onToggleScheduleKind = { [weak self] in self?.toggleScheduleKind() }
+        panel.onUndoSchedule = { [weak self] in self?.undoSchedule() }
         panel.onRunPrompt = { [weak self] prompt in self?.runPromptFromPanel(prompt) }
         panel.onGenerateKeywords = { [weak self] content, completion in
             self?.generateKeywords(content: content, completion: completion)
@@ -131,6 +135,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             if url.host == "actions" { Task { await showActionPanel() } }
+            // 自然语言日程（spec 9.9）：带文字打开动作面板并预选日程动作，不自动执行
+            if url.host == "schedule" {
+                let text = value("text").trimmingCharacters(in: .whitespacesAndNewlines)
+                Task { @MainActor in await showScheduleEntry(text: text) }
+            }
             if url.host == "settings" {
                 let tab = query.first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
                 settingsWindow.show(library: state.library, tab: tab)
@@ -857,6 +866,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             break
         case (.actions, .failed):
             if command == .paste, let prompt = model.activePrompt { runAction(prompt) }
+        case (.actions, .done) where model.activeOutputMode == .schedule:
+            // 确认卡 ↩ 写入；已写入后 ↩ 关闭
+            if model.scheduleSaved != nil { panel.hide() } else { confirmSchedule() }
         case (.actions, .done):
             applyActionResult(command)
         }
@@ -897,9 +909,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let settings = state.library.settings
-        let rendered = panelRun
-            ? PromptRenderer.renderSnippetRun(prompt, input: selection)
-            : PromptRenderer.render(prompt, selection: selection)
+        let rendered: RenderedAction
+        if panelRun {
+            rendered = PromptRenderer.renderSnippetRun(prompt, input: selection)
+        } else if prompt.output == .schedule {
+            rendered = SchedulePrompt.render(prompt, selection: selection, now: Date(), calendar: .current)
+        } else {
+            rendered = PromptRenderer.render(prompt, selection: selection)
+        }
         let target: LLMTarget
         let request: URLRequest
         do {
@@ -967,6 +984,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
                 if stopReason == "refusal" {
                     self.panel.model.phase = .failed("模型拒绝处理该内容（refusal），结果不可用")
+                } else if rendered.output == .schedule, !self.panel.model.output.isEmpty {
+                    self.finishSchedule(prompt: prompt)
                 } else if self.panel.model.output.isEmpty {
                     self.panel.model.phase = .failed("模型没有返回内容（stop_reason: \(stopReason ?? "-")）")
                 } else {
@@ -982,6 +1001,114 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.panel.model.phase = .failed(error.localizedDescription)
             }
         }
+    }
+
+    // MARK: - 日程（spec 9.9）
+
+    /// 模型输出解析成草稿，进入确认卡。
+    private func finishSchedule(prompt: Prompt) {
+        let model = panel.model
+        let settings = state.library.settings.schedule
+        do {
+            let draft = try ScheduleDraftParser.parse(
+                model.output, calendar: .current, defaultDurationMinutes: settings.defaultDurationMinutes)
+            model.scheduleDurationMinutes = settings.defaultDurationMinutes
+            model.scheduleAlert = settings.alertMinutes
+            model.scheduleDraft = draft
+            loadScheduleCalendars(for: draft.kind)
+            model.phase = .done
+            Log.info("日程解析完成 \(prompt.id)：类型 \(draft.kind.rawValue)")
+        } catch {
+            Log.error("日程解析失败 \(prompt.id)：\(error.message)")
+            model.phase = .failed(error.message)
+        }
+    }
+
+    /// 刷新确认卡的日历 / 清单下拉，默认选中配置里的那个（不存在则系统默认）。
+    private func loadScheduleCalendars(for kind: ScheduleKind) {
+        let model = panel.model
+        let settings = state.library.settings.schedule
+        model.scheduleOptions = calendarService.options(for: kind)
+        model.scheduleDefaultTitle = calendarService.defaultCalendarTitle(for: kind)
+        model.scheduleCalendarID = calendarService.calendarID(
+            named: kind == .event ? settings.calendar : settings.reminderList, for: kind) ?? ""
+    }
+
+    private func toggleScheduleKind() {
+        let model = panel.model
+        guard let draft = model.scheduleDraft, model.scheduleSaved == nil else { return }
+        model.scheduleDraft = draft.toggled(calendar: .current, now: Date(),
+                                            defaultDurationMinutes: model.scheduleDurationMinutes)
+        loadScheduleCalendars(for: model.scheduleDraft!.kind)
+    }
+
+    private func confirmSchedule() {
+        let model = panel.model
+        guard let draft = model.scheduleDraft, model.scheduleSaved == nil, !model.scheduleBusy else { return }
+        guard !draft.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            model.notice = "标题不能为空"
+            return
+        }
+        model.scheduleBusy = true
+        let kind = draft.kind
+        let name = kind == .event ? "日历" : "提醒事项"
+        Task { @MainActor in
+            defer { model.scheduleBusy = false }
+            var access = calendarService.access(for: kind)
+            if access == .notDetermined {
+                // 系统授权框会抢焦点：申请期间面板不因失焦关闭，结束后拿回焦点
+                model.notice = "请在系统弹窗中允许 PromptDock 访问\(name)"
+                panel.suspendAutoHide = true
+                let granted = await calendarService.requestAccess(for: kind)
+                panel.suspendAutoHide = false
+                panel.refocus()
+                access = granted ? .granted : .denied
+                if granted { loadScheduleCalendars(for: kind) }
+            }
+            guard access == .granted else {
+                model.notice = "没有\(name)权限：系统设置 → 隐私与安全性 → \(name)，允许 PromptDock 后重试"
+                CalendarService.openPrivacySettings(for: kind)
+                return
+            }
+            do {
+                let calendarID = model.scheduleCalendarID.isEmpty ? nil : model.scheduleCalendarID
+                let saved = try calendarService.save(draft, calendarID: calendarID, alertMinutes: model.scheduleAlert)
+                model.scheduleSaved = saved
+                model.notice = nil
+                Log.info("日程已写入：类型 \(kind.rawValue)，原文 \(model.activeInput.count) 字")
+            } catch {
+                model.notice = "写入失败：\(error.localizedDescription)"
+                Log.error("日程写入失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func undoSchedule() {
+        let model = panel.model
+        guard let saved = model.scheduleSaved else { return }
+        do {
+            try calendarService.remove(saved)
+            model.scheduleSaved = nil
+            model.notice = "已撤销，可以修改后重新写入"
+            Log.info("日程已撤销：类型 \(saved.kind.rawValue)")
+        } catch {
+            model.notice = "撤销失败：\(error.localizedDescription)"
+            Log.error("日程撤销失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 菜单「新建日程…」与 promptdock://schedule：打开动作面板并预选第一个日程动作。
+    /// 没有文字时进入输入模式，用户输入后 ↩ 执行。
+    private func showScheduleEntry(text: String) async {
+        guard let prompt = state.library.prompts.first(where: { $0.type == .action && $0.output == .schedule }) else {
+            showExternalNotice("配置里没有日程动作：给一个 action 条目加上 output: schedule（见 spec 9.9）")
+            return
+        }
+        await showActionPanel(with: text, run: prompt.id)
+    }
+
+    @objc private func menuNewSchedule() {
+        Task { @MainActor in await showScheduleEntry(text: "") }
     }
 
     private func applyActionResult(_ command: PanelCommand) {
@@ -1056,6 +1183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let actionKey = (try? HotkeySpec.parse(hotkeys.actionPanel))?.displayString ?? ""
         menu.addItem(item("打开 Prompt 面板    \(promptKey)", #selector(menuShowPanel)))
         menu.addItem(disabled("选中文字动作    \(actionKey)"))
+        menu.addItem(item("新建日程…", #selector(menuNewSchedule)))
         menu.addItem(.separator())
 
         if let summary = state.errorSummary {
