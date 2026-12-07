@@ -70,6 +70,11 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     private let panel = FloatingPanel()
     private var keyMonitor: Any?
+    /// 呼出面板时的前台应用：剪贴板工具（Paste）关闭后会切回它，此时面板重新拿回焦点（spec 8.1）。
+    private var hostPID: pid_t?
+    /// 剪贴板工具接管了焦点，面板保持打开等它关闭。
+    private var awaitingClipboardTool = false
+    private var activationObserver: NSObjectProtocol?
     /// 音标查询令牌：新朗读开始时递增，迟到的查询结果按令牌丢弃（对齐关键词生成的迟到处理）。
     private var phoneticToken = 0
 
@@ -153,8 +158,11 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                       selectionSourceApp: selectionSourceApp, favorites: favorites,
                       declaredGroups: declaredGroups, declaredCategories: declaredCategories)
         position()
+        hostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        awaitingClipboardTool = false
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
+        installActivationObserver()
     }
 
     private func confirmCapture(_ capture: ExternalCapture) {
@@ -173,6 +181,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         guard panel.isVisible else { return }
         panel.orderOut(nil)
         removeKeyMonitor()
+        removeActivationObserver()
+        awaitingClipboardTool = false
         speech.stop()   // 面板关闭即停读
         phoneticToken += 1   // 在途音标查询作废
         onClose()
@@ -186,7 +196,48 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     nonisolated func windowDidResignKey(_ notification: Notification) {
         MainActor.assumeIsolated {
             guard !suspendAutoHide else { return }
+            // 延迟判断：失焦通知早于「谁被激活」的通知。实测 Paste 弹窗后约 0.15s 才成为前台应用，
+            // 这期间若立即关闭，就没法区分「点到了别处」和「剪贴板工具临时接管」
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.panel.isVisible, !self.panel.isKeyWindow,
+                      !self.awaitingClipboardTool, !self.suspendAutoHide else { return }
+                self.hide()
+            }
+        }
+    }
+
+    private func installActivationObserver() {
+        removeActivationObserver()
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated { self?.handleActivation(app) }
+        }
+    }
+
+    private func removeActivationObserver() {
+        if let activationObserver { NSWorkspace.shared.notificationCenter.removeObserver(activationObserver) }
+        activationObserver = nil
+    }
+
+    /// 剪贴板工具（Paste ⇧⌘V）接管焦点时面板不关；工具关闭切回原应用时立刻重新拿回焦点，
+    /// 让工具随后模拟的 ⌘V 落进面板里原来的输入框（窗口会记住失焦前的第一响应者）。
+    private func handleActivation(_ app: NSRunningApplication?) {
+        guard panel.isVisible, let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier else { return }
+        switch PanelFocusPolicy.onActivate(bundleID: app.bundleIdentifier, pid: app.processIdentifier,
+                                           hostPID: hostPID, awaitingTool: awaitingClipboardTool) {
+        case .keepForTool:
+            awaitingClipboardTool = true
+            Log.info("剪贴板工具接管焦点（\(app.bundleIdentifier ?? "-")），面板保持打开")
+        case .refocus:
+            awaitingClipboardTool = false
+            panel.makeKeyAndOrderFront(nil)
+            Log.info("剪贴板工具已关闭，面板重新获得焦点")
+        case .hide:
             hide()
+        case .ignore:
+            break
         }
     }
 

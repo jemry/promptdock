@@ -1037,9 +1037,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func toggleScheduleKind() {
         let model = panel.model
         guard let draft = model.scheduleDraft, model.scheduleSaved == nil else { return }
-        model.scheduleDraft = draft.toggled(calendar: .current, now: Date(),
-                                            defaultDurationMinutes: model.scheduleDurationMinutes)
-        loadScheduleCalendars(for: model.scheduleDraft!.kind)
+        let toggled = draft.toggled(calendar: .current, now: Date(),
+                                    defaultDurationMinutes: model.scheduleDurationMinutes)
+        model.scheduleDraft = toggled
+        loadScheduleCalendars(for: toggled.kind)
     }
 
     private func confirmSchedule() {
