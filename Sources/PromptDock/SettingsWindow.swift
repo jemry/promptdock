@@ -11,9 +11,13 @@ final class SettingsWindowController {
     /// 快捷键录制开始 / 结束，用于暂停和恢复全局快捷键。
     var onHotkeyRecording: ((Bool) -> Void)?
 
-    func show(library: PromptLibrary, tab: SettingsTab = .general) {
+    /// - Parameter promptID: 提示词页打开时选中的条目（截图验证与外部脚本用）；找不到时选第一条。
+    func show(library: PromptLibrary, tab: SettingsTab = .general, promptID: String? = nil) {
         let model = SettingsModel(library: library)
         model.tab = tab
+        if let promptID, let row = model.prompts.first(where: { $0.form.id == promptID }) {
+            model.promptSelection = row.id
+        }
         model.onSave = { [weak self] base, target in self?.onSave?(base, target) }
         model.onHotkeyRecording = { [weak self] in self?.onHotkeyRecording?($0) }
         let host = NSHostingController(rootView: SettingsView(model: model))
@@ -288,8 +292,30 @@ private struct GeneralTab: View {
                 TextField("HTTP 代理", text: $model.general.proxy, prompt: Text("留空跟随系统代理，例如 http://127.0.0.1:7890"))
             }
             vocabularySection
+            scheduleSection
         }
         .formStyle(.grouped)
+    }
+
+    /// 日程（spec 9.9）：output: schedule 动作写入的默认日历、清单、时长与提醒。
+    private var scheduleSection: some View {
+        Section("日程") {
+            TextField("默认日历", text: $model.general.scheduleCalendar, prompt: Text("留空用系统默认日历"))
+            TextField("默认提醒事项清单", text: $model.general.scheduleReminderList, prompt: Text("留空用系统默认清单"))
+            Stepper(value: $model.general.scheduleDuration, in: 5...1440, step: 5) {
+                Text("默认时长：\(model.general.scheduleDuration) 分钟")
+            }
+            Picker("日程提醒", selection: $model.general.scheduleAlert) {
+                Text("不提醒").tag(ScheduleSettings.noAlert)
+                Text("准时").tag(0)
+                ForEach([5, 10, 15, 30, 60], id: \.self) { Text("提前 \($0) 分钟").tag($0) }
+                if ![ScheduleSettings.noAlert, 0, 5, 10, 15, 30, 60].contains(model.general.scheduleAlert) {
+                    Text("提前 \(model.general.scheduleAlert) 分钟").tag(model.general.scheduleAlert)
+                }
+            }
+            Text("给动作设置「结果：日程 / 待办」后，⌥⇧Space 选中文字或直接输入，模型解析后在确认卡上按 ↩ 写入系统日历或提醒事项。日历名需与「日历」应用里的名字一致，找不到时用系统默认")
+                .font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     /// 词汇收藏（spec 9.8）：保存位置（选择 / 自动 / 在 Finder 中显示）+ 文件拆分。
@@ -528,6 +554,24 @@ private struct PromptDetail: View {
                         Text("动作（⌥⇧Space 处理选中文字）").tag(PromptType.action)
                     }
                 }
+                // 动作的服务 / 模型 / 结果紧跟类型：放在内容编辑框下面要滚动才看得到（2026-12-07 用户反馈找不到）
+                if row.form.type == .action {
+                    Picker("服务", selection: form.provider) {
+                        Text("默认服务（\(model.defaultProvider)）").tag("")
+                        ForEach(model.providerNames, id: \.self) { Text($0).tag($0) }
+                        if !row.form.provider.isEmpty, !model.providerNames.contains(row.form.provider) {
+                            Text("\(row.form.provider)（不存在）").tag(row.form.provider)
+                        }
+                    }
+                    TextField("模型", text: form.model, prompt: Text("留空使用该服务的默认模型"))
+                    Picker("结果", selection: form.output) {
+                        Text("默认（替换原文）").tag(OutputMode?.none)
+                        Text("替换原文").tag(OutputMode?.some(.replace))
+                        Text("复制到剪贴板").tag(OutputMode?.some(.copy))
+                        Text("只显示").tag(OutputMode?.some(.show))
+                        Text("日程 / 待办（确认后写入）").tag(OutputMode?.some(.schedule))
+                    }
+                }
                 TextField("关键词", text: form.keywords, prompt: Text("逗号分隔，用于快速搜索，如 fy, 翻译"))
                 TextField("标签", text: form.tags, prompt: Text("逗号分隔，可选"))
                 // 分组/分类（spec 9.5，2026-12-04）：右侧下拉选已有项，也可直接输入新名字
@@ -581,27 +625,10 @@ private struct PromptDetail: View {
                     .frame(minHeight: 180)
             }
             if row.form.type == .action {
-                Section("模型与结果") {
-                    Picker("服务", selection: form.provider) {
-                        Text("默认服务（\(model.defaultProvider)）").tag("")
-                        ForEach(model.providerNames, id: \.self) { Text($0).tag($0) }
-                        if !row.form.provider.isEmpty, !model.providerNames.contains(row.form.provider) {
-                            Text("\(row.form.provider)（不存在）").tag(row.form.provider)
-                        }
-                    }
-                    TextField("模型", text: form.model, prompt: Text("留空使用该服务的默认模型"))
-                    Picker("结果", selection: form.output) {
-                        Text("默认（替换原文）").tag(OutputMode?.none)
-                        Text("替换原文").tag(OutputMode?.some(.replace))
-                        Text("复制到剪贴板").tag(OutputMode?.some(.copy))
-                        Text("只显示").tag(OutputMode?.some(.show))
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("系统提示词（可选）")
-                        TextEditor(text: form.system)
-                            .font(.system(.body, design: .monospaced))
-                            .frame(minHeight: 50)
-                    }
+                Section("系统提示词（可选）") {
+                    TextEditor(text: form.system)
+                        .font(.system(.body, design: .monospaced))
+                        .frame(minHeight: 50)
                 }
             }
         }

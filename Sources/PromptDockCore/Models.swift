@@ -13,6 +13,8 @@ public enum PromptType: String, Sendable, Equatable, CaseIterable {
 /// action 类条目的结果处理方式（P1）。
 public enum OutputMode: String, Sendable, Equatable {
     case replace, copy, show
+    /// 解析为日程或待办，确认后写入系统日历 / 提醒事项（spec 9.9）。
+    case schedule
 }
 
 public struct Prompt: Sendable, Equatable, Identifiable {
@@ -178,6 +180,8 @@ public struct Settings: Sendable, Equatable {
     /// 调用历史（spec 10）：记录成功动作的输入与输出到本地 SQLite。默认关闭（隐私）。
     public var keepHistory = false
     public var vocabulary = VocabularySettings()
+    /// 自然语言日程（spec 9.9）。
+    public var schedule = ScheduleSettings()
     public init() {}
 }
 

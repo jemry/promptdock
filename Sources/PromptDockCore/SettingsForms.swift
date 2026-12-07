@@ -86,6 +86,12 @@ public struct GeneralForm: Sendable, Equatable {
     /// 词汇表目录（spec 9.8）：空串表示自动。
     public var vocabularyDir: String
     public var vocabularySplit: VocabularySplit
+    /// 日程（spec 9.9）：默认日历 / 清单，空串 = 系统默认。
+    public var scheduleCalendar: String
+    public var scheduleReminderList: String
+    public var scheduleDuration: Int
+    /// 提前提醒分钟数，ScheduleSettings.noAlert = 不提醒。
+    public var scheduleAlert: Int
 
     public init(_ s: Settings) {
         promptPanel = s.hotkeys.promptPanel
@@ -96,6 +102,10 @@ public struct GeneralForm: Sendable, Equatable {
         proxy = s.network.proxy.map { "http://\($0.host):\($0.port)" } ?? ""
         vocabularyDir = s.vocabulary.dir ?? ""
         vocabularySplit = s.vocabulary.split
+        scheduleCalendar = s.schedule.calendar ?? ""
+        scheduleReminderList = s.schedule.reminderList ?? ""
+        scheduleDuration = s.schedule.defaultDurationMinutes
+        scheduleAlert = s.schedule.alertMinutes
     }
 
     public func apply(to s: inout Settings) throws {
@@ -112,6 +122,10 @@ public struct GeneralForm: Sendable, Equatable {
         guard promptSpec != actionSpec else { throw SettingsWriterError("两个快捷键不能相同") }
         guard restoreDelayMs >= 0 else { throw SettingsWriterError("恢复剪贴板延迟不能为负数") }
         guard LLMSettings.allowedEfforts.contains(effort) else { throw SettingsWriterError("effort 无效") }
+        guard scheduleDuration > 0 else { throw SettingsWriterError("日程默认时长必须大于 0 分钟") }
+        guard scheduleAlert >= 0 || scheduleAlert == ScheduleSettings.noAlert else {
+            throw SettingsWriterError("日程提前提醒分钟数无效")
+        }
 
         var proxySetting: ProxySetting?
         let rawProxy = proxy.trimmingCharacters(in: .whitespaces)
@@ -131,6 +145,12 @@ public struct GeneralForm: Sendable, Equatable {
         let dir = vocabularyDir.trimmingCharacters(in: .whitespaces)
         s.vocabulary.dir = dir.isEmpty ? nil : dir
         s.vocabulary.split = vocabularySplit
+        let calendar = scheduleCalendar.trimmingCharacters(in: .whitespaces)
+        let list = scheduleReminderList.trimmingCharacters(in: .whitespaces)
+        s.schedule.calendar = calendar.isEmpty ? nil : calendar
+        s.schedule.reminderList = list.isEmpty ? nil : list
+        s.schedule.defaultDurationMinutes = scheduleDuration
+        s.schedule.alertMinutes = scheduleAlert
     }
 }
 

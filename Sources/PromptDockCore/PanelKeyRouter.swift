@@ -10,6 +10,8 @@ public enum PanelCommand: Sendable, Equatable {
     case cycleCategory(Int)
     /// ⌘D 收藏 / 取消收藏当前选中条目（2026-12-03）。
     case toggleFavorite
+    /// ⌘Z 撤销刚写入的日程/待办（spec 9.9）；其余场景放行。
+    case undo
 }
 
 /// 面板内按键到命令的映射（spec 8.1）。
@@ -23,6 +25,7 @@ public enum PanelKeyRouter {
         guard !hasMarkedText else { return nil }
         if keyCode == 43, commandKey || controlKey { return .openSettings }   // 逗号
         if keyCode == 2, commandKey, !controlKey { return .toggleFavorite }   // ⌘D 收藏
+        if keyCode == 6, commandKey, !controlKey { return .undo }             // ⌘Z 撤销写入的日程
         if !commandKey {
             if keyCode == 48 { return .cycleGroup }            // Tab
             if keyCode == 33 { return .cycleCategory(-1) }     // [
