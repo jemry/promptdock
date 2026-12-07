@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if url.host == "settings" {
                 let tab = query.first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
-                settingsWindow.show(library: state.library, tab: tab)
+                settingsWindow.show(library: state.library, tab: tab, promptID: value("id").isEmpty ? nil : value("id"))
             }
             // 浏览器插件等外部入口：带着选区文字打开动作面板，不依赖辅助功能读选区
             if url.host == "action" {
