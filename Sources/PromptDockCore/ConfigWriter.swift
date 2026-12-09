@@ -108,18 +108,27 @@ public enum ConfigWriter {
 
     static func serialize(_ s: Settings) throws -> String {
         var pairs: [(Node, Node)] = [
-            ("hotkeys", map([
-                ("prompt_panel", str(s.hotkeys.promptPanel)),
-                ("action_panel", str(s.hotkeys.actionPanel)),
-            ])),
+            ("hotkeys", {
+                var hk: [(Node, Node)] = [
+                    ("prompt_panel", str(s.hotkeys.promptPanel)),
+                    ("action_panel", str(s.hotkeys.actionPanel)),
+                ]
+                if let cp = s.hotkeys.commandPanel, !cp.isEmpty { hk.append(("command_panel", str(cp))) }
+                if !s.hotkeys.smartDispatch { hk.append(("smart_dispatch", Node("false"))) }
+                return map(hk)
+            }()),
             ("paste", map([
                 ("restore_clipboard", Node(s.paste.restoreClipboard ? "true" : "false")),
                 ("restore_delay_ms", Node(String(s.paste.restoreDelayMs))),
             ])),
-            ("llm", map([
-                ("provider", str(s.llm.provider)),
-                ("effort", str(s.llm.effort)),
-            ])),
+            ("llm", {
+                var lm: [(Node, Node)] = [("provider", str(s.llm.provider))]
+                if let cmdProv = s.llm.commandProvider, !cmdProv.isEmpty {
+                    lm.append(("command_provider", str(cmdProv)))
+                }
+                lm.append(("effort", str(s.llm.effort)))
+                return map(lm)
+            }()),
         ]
         var providers: [(Node, Node)] = []
         for name in s.providers.keys.sorted() {
@@ -162,6 +171,19 @@ public enum ConfigWriter {
             schedule.append(("alert_minutes", Node(String(s.schedule.alertMinutes))))
         }
         if !schedule.isEmpty { pairs.append(("schedule", map(schedule))) }
+        if s.commands != .default {
+            pairs.append(("commands", map([
+                ("scan_zshrc", Node(s.commands.scanZshrc ? "true" : "false")),
+                ("scan_scripts", Node(s.commands.scanScripts ? "true" : "false")),
+                ("scan_paste_pinboards", Node(s.commands.scanPastePinboards ? "true" : "false")),
+            ])))
+        }
+        if s.clipArchive != .default {
+            var ca: [(Node, Node)] = []
+            if let d = s.clipArchive.dir { ca.append(("dir", str(d))) }
+            if s.clipArchive.split != .topic { ca.append(("split", str(s.clipArchive.split.rawValue))) }
+            if !ca.isEmpty { pairs.append(("clip_archive", map(ca))) }
+        }
         return try Yams.serialize(node: map([("settings", map(pairs))]), indent: 2, width: -1, allowUnicode: true)
     }
 

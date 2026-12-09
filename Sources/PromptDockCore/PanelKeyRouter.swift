@@ -12,6 +12,12 @@ public enum PanelCommand: Sendable, Equatable {
     case toggleFavorite
     /// ⌘Z 撤销刚写入的日程/待办（spec 9.9）；其余场景放行。
     case undo
+    /// ⌘E 原地拆解解释当前命令参数与风险。
+    case explainCommand
+    /// ⌘K 将搜索框意图交给大模型实时生成终端命令。
+    case askAICommand
+    /// ⇧↩ 强制将命令发送至终端（在非终端宿主呼出时使用）。
+    case shiftPaste
 }
 
 /// 面板内按键到命令的映射（spec 8.1）。
@@ -21,11 +27,13 @@ public enum PanelKeyRouter {
 
     /// - Parameter hasMarkedText: 输入法是否正在组字。组字时所有按键交给输入法处理。
     public static func command(keyCode: UInt16, commandKey: Bool, controlKey: Bool = false,
-                               hasMarkedText: Bool) -> PanelCommand? {
+                               shiftKey: Bool = false, hasMarkedText: Bool) -> PanelCommand? {
         guard !hasMarkedText else { return nil }
         if keyCode == 43, commandKey || controlKey { return .openSettings }   // 逗号
         if keyCode == 2, commandKey, !controlKey { return .toggleFavorite }   // ⌘D 收藏
         if keyCode == 6, commandKey, !controlKey { return .undo }             // ⌘Z 撤销写入的日程
+        if keyCode == 14, commandKey, !controlKey { return .explainCommand }  // ⌘E 命令解释
+        if keyCode == 40, commandKey, !controlKey { return .askAICommand }    // ⌘K AI生成命令
         if !commandKey {
             if keyCode == 48 { return .cycleGroup }            // Tab
             if keyCode == 33 { return .cycleCategory(-1) }     // [
@@ -37,7 +45,7 @@ public enum PanelKeyRouter {
         switch keyCode {
         case 126: return .moveUp
         case 125: return .moveDown
-        case 36, 76: return commandKey ? .copy : .paste   // Return / 小键盘 Enter
+        case 36, 76: return commandKey ? .copy : (shiftKey ? .shiftPaste : .paste)   // Return / 小键盘 Enter
         case 53: return .close
         case 123: return .back                             // ←：动作结果页返回列表，其余场景放行
         default: return nil

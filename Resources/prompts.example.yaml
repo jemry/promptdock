@@ -4,7 +4,8 @@ version: 1
 
 settings:
   hotkeys:
-    prompt_panel: "option+space"         # 呼出 Prompt 面板
+    prompt_panel: "option+space"         # ⌥Space 智能分流：有选区进划词动作，无选区进统一检索
+    command_panel: "option+c"            # ⌥C 直达终端命令分组
     action_panel: "option+shift+space"   # 呼出选中文字动作面板
   paste:
     restore_clipboard: true              # 粘贴后恢复原剪贴板内容
@@ -94,3 +95,21 @@ prompts:
     content: |
       把下面的内容整理成一条日程或待办：
     output: schedule
+
+  # 免大模型本地动作：直接复制选区原文（0ms，不走 LLM）
+  - id: copy-raw
+    title: 复制原文
+    type: action
+    keywords: [复制, 拷贝, copy, fz]
+    tags: [划词]
+    content: "{selection}"
+    output: copy_raw
+
+  # 免大模型本地动作：原文直接归档到 Obsidian 剪藏笔记
+  - id: collect-raw
+    title: 直接收藏到笔记
+    type: action
+    keywords: [收藏, 剪藏, 笔记, obsidian, clip, sc]
+    tags: [划词]
+    content: "{selection}"
+    output: obsidian_clip

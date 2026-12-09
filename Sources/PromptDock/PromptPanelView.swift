@@ -1,436 +1,955 @@
 import PromptDockCore
 import AppKit
+import ApplicationServices
 import SwiftUI
 
-// 应用主题色：低饱和深松绿 #3F7D5B（克制、不荧光，适配暖色毛玻璃背景）
 extension Color {
-    static let dockAccent = Color(red: 63 / 255, green: 125 / 255, blue: 91 / 255)
+    static let dockAccent = GlassTheme.emerald
 }
 extension NSColor {
-    static let dockAccent = NSColor(srgbRed: 63 / 255, green: 125 / 255, blue: 91 / 255, alpha: 1)
+    static let dockAccent = GlassTheme.nsEmerald
 }
 
 struct PromptPanelView: View {
-    @ObservedObject var model: PanelModel
+    @Bindable var model: PanelModel
     var onActivate: (PanelCommand) -> Void
-    /// 面板内新增表单保存：参数为（名称、关键词、内容、分组、分类，nil=常用/不分类），返回 nil 成功，否则为表单内显示的错误信息。
     var onAddPrompt: (String, [String], String, String?, String?) -> String? = { _, _, _, _, _ in nil }
-    /// 编辑表单保存：参数为（打开表单时的原条目、名称、关键词、内容、分组、分类），返回 nil 成功。
-    /// id 不随改名变化（使用统计按 id 关联）；原条目用于检测编辑期间的外部修改。
     var onUpdatePrompt: (Prompt, String, [String], String, String?, String?) -> String? = { _, _, _, _, _, _ in nil }
-    /// 删除条目：返回 nil 成功。
     var onDeletePrompt: (String) -> String? = { _ in nil }
-    /// ✨ 直接用大模型跑该条（输入=剪贴板文本，spec 8.1）。
     var onRunPrompt: (Prompt) -> Void = { _ in }
-    /// ⭐ 收藏切换（spec 8.1）：AppDelegate 落盘并回写 model.favorites。
     var onToggleFavorite: (String) -> Void = { _ in }
-    /// 分组/分类批量操作（spec 8.1，2026-12-03）：返回 nil 成功，否则为错误信息（面板 notice 显示）。
     var onBatchEdit: (PromptBatchEdit) -> String? = { _ in nil }
-    /// 新建空分组（「新增分组」Tab）：返回 nil 成功，否则为错误信息。
     var onCreateGroup: (String) -> String? = { _ in nil }
-    /// 在指定分组下新建空分类：参数（分类名、组名），返回 nil 成功。
     var onCreateCategory: (String, String) -> String? = { _, _ in nil }
-    /// 表单内「生成关键词」：从内容文本提炼搜索关键词，回调返回（空数组=失败）。
     var onGenerateKeywords: (String, @escaping ([String]) -> Void) -> Void = { _, _ in }
-    /// 结果页/生成中点击返回箭头：由外部取消进行中的请求，模型状态由 backToChoosing 处理。
     var onBack: () -> Void = {}
-    /// 🔊 朗读/停止朗读：参数为要读的文本（动作面板读选中原文，结果页读模型输出）。
     var onToggleSpeech: (String) -> Void = { _ in }
-    /// 顶部栏 ✕：丢弃误判的选区，切到输入模式（spec 9.2）。
     var onDiscardSelection: () -> Void = {}
-    /// ⭐ 收藏到词汇表（spec 9.8）：（原文、模型解释、音标释义，回调收藏结果）。
-    /// 异步：收藏时先用模型把解释提炼成精简要点。
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
-    /// 外部收藏确认条的「收藏」按钮（与 ↩ 同一路径）。
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
-    /// 日程确认卡（spec 9.9）：类型切换、写入、撤销。
+    var onArchiveToNote: () -> Void = {}
+    var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
     var onToggleScheduleKind: () -> Void = {}
     var onConfirmSchedule: () -> Void = {}
     var onUndoSchedule: () -> Void = {}
 
     @FocusState private var searchFocused: Bool
     @FocusState private var addTitleFocused: Bool
+    @FocusState private var focusedParamName: String?
 
-    // 新增/编辑表单共用的输入状态
-    @State private var addTitle = ""
-    @State private var addKeywords = ""
-    @State private var addContent = ""
-    /// 分组选择："" = 常用；其余为已有分组（只能选，新建走「新增分组」Tab，2026-12-03）。
-    @State private var addGroup = ""
-    /// 分类选择："" = 不分类；其余为已有分类（只能选）。
-    @State private var addCategory = ""
-    @State private var addError: String?
-    @State private var generatingKeywords = false
-    /// 关键词生成请求的序号：表单关闭或重开后递增，迟到的旧结果不回填。
-    @State private var keywordRequest = 0
-    /// 上一次行点击（时间、条目 id），用于自定义双击检测（单击立即选中不延迟）。
-    @State private var lastRowClick: (date: Date, id: String)?
-    /// 鼠标悬停的行：悬停用中性浅底，与键盘选中态区分开。
-    @State private var hoveredID: String?
-
-    private var isActionMode: Bool { model.mode != .prompts }
-    /// 结果阶段：⌥⇧Space 动作执行中/完成/失败，或 ⌥Space 面板 ✨ 跑模型中。
+    private var isActionMode: Bool { model.domain == .actions }
     private var showsResult: Bool {
-        (isActionMode || model.runningPrompt != nil) && model.phase != .choosing
+        (model.mode != .prompts || model.runningPrompt != nil) && model.phase != .choosing
     }
     private var isEditing: Bool { model.editingPrompt != nil }
-    /// 日程动作（output: schedule）的结果阶段：解析中、确认卡、失败。
     private var isScheduleResult: Bool { showsResult && model.activeOutputMode == .schedule }
 
     var body: some View {
         VStack(spacing: 0) {
-            if showsResult { resultHeader }
-            else if model.isFormActive { formHeader }
-            else { searchField }
-            if let notice = model.notice {
-                // 克制版提示条：淡灰胶囊 + 次级小字，替代原先的大段橙色文字（视觉过重）
-                HStack(spacing: 4) {
-                    Image(systemName: "info.circle").font(.caption2)
-                    Text(notice).font(.caption)
-                }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(.quaternary.opacity(0.5)))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.bottom, 8)
+            if showsResult {
+                resultHeader
+            } else if model.isFormActive {
+                formHeader
+            } else {
+                topSearchRow
+                statusCapsuleRow
+                domainSegmentedRow
+                subcategoryRow
             }
-            if let pending = model.pendingDelete, !model.isFormActive, !showsResult { deleteConfirmBar(pending) }
-            if let capture = model.pendingCapture, !model.isFormActive, !showsResult { captureConfirmBar(capture) }
-            if isActionMode && !showsResult && !model.isFormActive { selectionBar }
-            if !isActionMode && !showsResult && !model.isFormActive && model.hasGroups { groupBar }
-            if model.fallbackActive && !showsResult && !model.isFormActive { fallbackBar }
-            hairline
+
+            if let pending = model.pendingDelete, !model.isFormActive, !showsResult {
+                deleteConfirmBar(pending)
+            }
+            if let capture = model.pendingCapture, !model.isFormActive, !showsResult {
+                captureConfirmBar(capture)
+            }
+            if model.fallbackActive && !showsResult && !model.isFormActive {
+                fallbackBar
+            }
+
+            Rectangle().fill(GlassTheme.divider).frame(height: 1)
+
             if model.isScheduleCard {
                 ScheduleCardView(model: model, onToggleKind: onToggleScheduleKind,
                                  onConfirm: onConfirmSchedule, onUndo: onUndoSchedule)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if showsResult {
                 resultBody
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.isFormActive {
                 promptForm
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HStack(spacing: 0) {
-                    resultList.frame(width: 300)
-                    verticalHairline
-                    preview
-                }
+                mainSplitArea
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            hairline
-            footer
-        }
-        .frame(width: 720, height: 420)
-        .background(VisualEffectBackground())
-        .tint(Color.dockAccent)
-        .onChange(of: model.focusRequest, initial: true) { searchFocused = true }
-        .onChange(of: model.addingPrompt) {
-            keywordRequest += 1; generatingKeywords = false; formFocusChanged()
-            // 表单关闭（Esc / 保存 / 取消）后清空输入，下次打开是全新状态
-            if !model.addingPrompt { clearFormState() }
-        }
-        .onChange(of: model.editingPrompt) {
-            keywordRequest += 1; generatingKeywords = false; formFocusChanged()
-            if model.editingPrompt == nil && !model.addingPrompt { clearFormState() }
-        }
-    }
 
-    private func formFocusChanged() {
-        if model.isFormActive {
-            addTitleFocused = true
-        } else {
+            if model.showQuickAddCommand && !showsResult && !model.isFormActive {
+                Rectangle().fill(GlassTheme.divider).frame(height: 1)
+                quickAddCommandDrawer
+            }
+
+            Rectangle().fill(GlassTheme.divider).frame(height: 1)
+            footerBar
+        }
+        .frame(width: 780, height: 500)
+        .background(
+            ZStack {
+                FrostedPopoverBackground()
+                Color.white.opacity(0.28)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.76), lineWidth: 1)
+        )
+        .environment(\.colorScheme, .light)
+        .tint(GlassTheme.emerald)
+        .onChange(of: model.focusRequest) {
             searchFocused = true
         }
+        .onAppear { searchFocused = true }
     }
 
-    /// 极细分隔线：系统 Divider 在毛玻璃上偏白偏重，这里用 6% 前景色。
-    private var hairline: some View {
-        Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
-    }
-    private var verticalHairline: some View {
-        Rectangle().fill(Color.primary.opacity(0.07)).frame(width: 1)
-    }
+    // MARK: - 1. 顶部 22pt 无框大字搜索栏
 
-    // MARK: - 选择阶段
+    private var topSearchRow: some View {
+        HStack(spacing: 11) {
+            Image(systemName: model.domain == .ai ? "sparkles" : "magnifyingglass")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(model.domain == .ai ? GlassTheme.emerald : Color.black.opacity(0.42))
 
-    private var searchField: some View {
-        HStack(spacing: 10) {
-            Image(systemName: isActionMode ? "wand.and.stars" : "magnifyingglass").foregroundStyle(.secondary)
-            TextField(
-                isActionMode
-                    ? (model.isInputFallbackMode ? "输入要处理的内容…（↑↓ 选动作，↩ 执行）" : "选择要执行的动作…")
-                    : "搜索提示词…",
-                text: $model.query
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 20))
-            .focused($searchFocused)
-        }
-        .padding(.horizontal, 16).padding(.vertical, 14)
-    }
-
-    /// 顶部栏（spec 9.2）：两种模式必须一眼可辨。
-    /// 选区模式：「选中 N 字 · 来自 X」+ 摘要 + ✕（误判时一键丢弃）；输入模式：主题绿胶囊突出「直接输入」。
-    private var selectionBar: some View {
-        let text = model.selectionText
-        let oneLine = text.replacingOccurrences(of: "\n", with: " ⏎ ")
-        let inputMode = model.isInputFallbackMode
-        return HStack(spacing: 6) {
-            if inputMode {
-                Label("直接输入要处理的内容", systemImage: "square.and.pencil")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.dockAccent)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Color.dockAccent.opacity(0.12)))
-                if !text.isEmpty {
-                    Text("输入 \(text.count) 字").font(.caption).foregroundStyle(.secondary)
+            TextField(placeholderText, text: $model.query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 21, weight: .regular))
+                .foregroundStyle(GlassTheme.ink)
+                .focused($searchFocused)
+                .onSubmit {
+                    if model.domain == .ai && model.aiCandidates.isEmpty {
+                        onActivate(.askAICommand)
+                    } else if model.domain == .commands && model.results.isEmpty && !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        onActivate(.askAICommand)
+                    } else {
+                        onActivate(.paste)
+                    }
                 }
-            } else {
-                Text("选中 \(text.count) 字" + (model.selectionSourceApp.map { " · 来自 \($0)" } ?? ""))
-                    .font(.caption.weight(.medium))
-                    .fixedSize()
-                Text(oneLine).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                Button { onDiscardSelection() } label: {
-                    Image(systemName: "xmark.circle.fill").font(.caption)
+
+            if model.isGeneratingAI {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.small)
+                    Text("AI 生成中…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(GlassTheme.emeraldDark)
+                }
+            } else if !model.query.isEmpty {
+                Button {
+                    model.query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.black.opacity(0.32))
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.tertiary)
-                .help("不是你要处理的内容？丢弃选区，改为直接输入")
             }
-            Spacer()
-            phoneticText
-            // 🔊 固定在最右端不随音标伸缩：听清不认识的词；配合回车执行「解释」类动作边听边看
-            speechButton(text: text, help: model.isSpeaking ? "停止朗读" : "朗读\(inputMode ? "输入的内容" : "选中的原文")")
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.bottom, 8)
+        .padding(.horizontal, 22)
+        .padding(.top, 16)
+        .padding(.bottom, 8)
     }
 
-    /// 音标 + 简要中文释义（模型异步返回），长在 🔊 左侧，喇叭钉在右端不动。
+    private var placeholderText: String {
+        switch model.domain {
+        case .commands:
+            return "搜索终端命令、服务器 IP、口语词、拼音首字母，或按 ⌘K 问 AI…"
+        case .actions:
+            return model.isInputFallbackMode
+                ? "直接输入要翻译 / 解释 / 总结 / 记日程的内容，按 ↩ 执行…"
+                : "筛选要对选中文本执行的动作（解释 / 翻译 / 总结 / 收藏）…"
+        case .prompts:
+            return "搜索提示词标题、关键词或拼音首字母…"
+        case .ai:
+            return "输入你想做的事（回车让大模型生成命令，用后自动沉淀入库）…"
+        }
+    }
+
+    // MARK: - 2. 宿主与选区感知轻胶囊
+
+    private var statusCapsuleRow: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 7, height: 7)
+                Text(statusBannerText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(model.notice != nil ? GlassTheme.emeraldDark : Color.black.opacity(0.72))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if model.domain == .actions, !model.isInputFallbackMode {
+                    Button { onDiscardSelection() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(Color.black.opacity(0.38))
+                    }
+                    .buttonStyle(.plain)
+                    .help("丢弃捕获选区，改为直接输入内容")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(
+                model.notice != nil ? GlassTheme.emerald.opacity(0.12) : Color.black.opacity(0.055),
+                in: Capsule()
+            )
+
+            Spacer()
+
+            if model.domain == .actions, !model.selectionText.isEmpty {
+                phoneticText
+                speechButton(text: model.selectionText, help: model.isSpeaking ? "停止朗读" : "朗读选中文本")
+            }
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 8)
+    }
+
+    private var statusDotColor: Color {
+        if model.notice != nil { return GlassTheme.emerald }
+        if model.domain == .actions { return Color(red: 0.557, green: 0.306, blue: 0.776) }
+        if !AXIsProcessTrusted() { return Color.orange }
+        return GlassTheme.emerald
+    }
+
+    private var statusBannerText: String {
+        if let notice = model.notice, !notice.isEmpty {
+            return notice
+        }
+        if model.domain == .actions {
+            if model.isInputFallbackMode {
+                return "当前无选中文本：在上方输入待处理内容后选择右侧动作按 ↩ 执行"
+            }
+            let oneLine = model.selectionText.replacingOccurrences(of: "\n", with: " ⏎ ")
+            let src = model.selectionSourceApp.map { " · 来自 \($0)" } ?? ""
+            return "已捕获选中文本 (\(model.selectionText.count) 字\(src))：\(oneLine)"
+        }
+        if !AXIsProcessTrusted() {
+            return "ⓘ 未授予辅助功能权限：按 ↩ 将自动复制内容到剪贴板"
+        }
+        if model.hostIsTerminal {
+            return "当前宿主 \(model.hostAppName)：↩ 粘贴到命令行（只填不自动执行）· ⌘C 复制 · ⌘E 解释"
+        }
+        return "当前宿主 \(model.hostAppName)：↩ 复制或上屏 · ⇧↩ 送入终端 · ⌘E 解释"
+    }
+
+    // MARK: - 3. 第一层四大工作域立体纯白分段胶囊槽
+
+    private var domainSegmentedRow: some View {
+        HStack {
+            HStack(spacing: 3) {
+                domainPill(.commands, label: ">_ 终端命令", count: model.commandItems.count)
+                domainPill(.actions, label: "⚡ 划词动作", count: model.actionPromptCount)
+                domainPill(.prompts, label: "✦ 提示词库", count: model.snippetPromptCount)
+                domainPill(.ai, label: "✨ AI 生成命令", count: model.aiCandidates.isEmpty ? nil : model.aiCandidates.count)
+            }
+            .padding(3)
+            .background(Color.black.opacity(0.06), in: Capsule())
+            Spacer()
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 7)
+    }
+
+    private func domainPill(_ dom: PaletteDomain, label: String, count: Int?) -> some View {
+        let active = model.domain == dom
+        return Button {
+            model.switchDomain(dom)
+        } label: {
+            HStack(spacing: 5) {
+                Text(label)
+                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .medium).monospacedDigit())
+                        .foregroundStyle(Color.black.opacity(active ? 0.58 : 0.40))
+                }
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? GlassTheme.ink : Color.black.opacity(0.62))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4.5)
+            .background {
+                if active {
+                    Capsule()
+                        .fill(Color.white.opacity(0.96))
+                        .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 4. 第二层彩色圆点子分类胶囊排
+
+    @ViewBuilder
+    private var subcategoryRow: some View {
+        if model.domain == .commands && !model.commandSubcategories.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.commandSubcategories, id: \.name) { item in
+                        commandSubcatChip(name: item.name, count: item.count)
+                    }
+                }
+                .padding(.horizontal, 22)
+            }
+            .padding(.bottom, 8)
+        } else if model.domain == .prompts && model.hasGroups {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(model.groupTabs, id: \.self) { g in
+                        promptGroupChip(g)
+                    }
+                    if !model.groupCategories.isEmpty {
+                        Rectangle().fill(GlassTheme.divider).frame(width: 1, height: 14)
+                        ForEach(model.groupCategories, id: \.self) { c in
+                            categoryChip(name: c)
+                        }
+                    }
+                }
+                .padding(.horizontal, 22)
+            }
+            .padding(.bottom, 8)
+        }
+    }
+
+    private func commandSubcatChip(name: String, count: Int) -> some View {
+        let active = model.selectedCommandSubcat == name
+        let display = name == "all" ? "全部" : name
+        let special = (name == "all" || name.hasPrefix("⭐") || name.hasPrefix("🔥"))
+        return Button {
+            model.selectCommandSubcat(name)
+        } label: {
+            HStack(spacing: 5) {
+                if !special {
+                    Circle()
+                        .fill(GlassTheme.dotColor(for: name))
+                        .frame(width: 6.5, height: 6.5)
+                }
+                Text(display)
+                    .font(.system(size: 12, weight: active ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 11).monospacedDigit())
+                    .opacity(0.65)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? GlassTheme.emeraldDark : Color.black.opacity(0.62))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3.5)
+            .background(
+                Capsule().fill(active ? GlassTheme.emerald.opacity(0.14) : Color.black.opacity(0.045))
+            )
+            .overlay(
+                Capsule().strokeBorder(active ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 0.8)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func promptGroupChip(_ group: String) -> some View {
+        let active = model.activeGroup == group
+        return Button {
+            model.selectGroup(group)
+        } label: {
+            HStack(spacing: 4) {
+                if group == PromptGroups.favoritesName {
+                    Image(systemName: "star.fill").font(.system(size: 10)).foregroundStyle(Color(red: 0.90, green: 0.65, blue: 0.10))
+                }
+                Text(group).font(.system(size: 12, weight: active ? .semibold : .medium))
+                Text("\(model.count(inGroup: group))").font(.system(size: 11).monospacedDigit()).opacity(0.65)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? GlassTheme.emeraldDark : Color.black.opacity(0.62))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(active ? GlassTheme.emerald.opacity(0.14) : Color.black.opacity(0.045)))
+            .overlay(Capsule().strokeBorder(active ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 0.8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func categoryChip(name: String?) -> some View {
+        let active = model.activeCategory == name
+        return Button { model.selectCategory(name) } label: {
+            HStack(spacing: 4) {
+                if let name {
+                    Circle().fill(categoryColor(name, inGroup: model.activeGroup)).frame(width: 6.5, height: 6.5)
+                }
+                Text(name ?? "全部").font(.system(size: 12, weight: active ? .semibold : .medium))
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(active ? GlassTheme.emeraldDark : Color.black.opacity(0.62))
+            .padding(.horizontal, 9).padding(.vertical, 3.5)
+            .background(Capsule().fill(active ? GlassTheme.emerald.opacity(0.14) : Color.black.opacity(0.045)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var fallbackBar: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "sparkle.magnifyingglass").font(.caption2)
+            Text("当前子分类无命中，已自动跨库匹配展示 \(model.results.count) 条相关结果").font(.caption)
+        }
+        .foregroundStyle(GlassTheme.emeraldDark)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 22).padding(.bottom, 6)
+    }
+
+    // MARK: - 5. 黄金左窄右宽分栏主体（312pt + 1pt + 467pt）
+
+    private var mainSplitArea: some View {
+        HStack(spacing: 0) {
+            leftListColumn
+                .frame(width: 312)
+            Rectangle()
+                .fill(GlassTheme.divider)
+                .frame(width: 1)
+            rightDetailColumn
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var leftListColumn: some View {
+        let selectedID = model.selected?.prompt.id
+        return ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    Color.clear.frame(height: 0).id("__LIST_TOP__")
+                    ForEach(model.results) { item in
+                        rowEntry(
+                            item.prompt,
+                            selected: item.id == selectedID,
+                            hovered: model.hoveredID == item.id,
+                            rowIndex: model.rowIndexByID[item.id]
+                        )
+                        .id(item.id)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+            .onChange(of: model.scrollRequestToken) {
+                guard let target = model.scrollTargetID else { return }
+                if target == "__LIST_TOP__" {
+                    proxy.scrollTo("__LIST_TOP__", anchor: .top)
+                } else {
+                    proxy.scrollTo(target)
+                }
+            }
+            .overlay {
+                if model.results.isEmpty {
+                    emptyListGuide
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyListGuide: some View {
+        VStack(spacing: 10) {
+            if model.domain == .ai {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 24))
+                    .foregroundStyle(GlassTheme.emerald)
+                Text(model.isGeneratingAI ? "正在为你生成候选终端命令…" : "在顶部输入自然语言需求并按 ↩")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub)
+                Text("例如：「查 8902 端口被谁占用」「压缩日志目录排除 .git」")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.black.opacity(0.40))
+                    .multilineTextAlignment(.center)
+            } else if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.domain == .commands {
+                Text("未找到匹配的本地命令")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub)
+                GlassActionButton(title: "✨ 按 ↩ 或点此让 AI 生成命令", primary: true) {
+                    onActivate(.askAICommand)
+                }
+            } else {
+                Text("暂无匹配条目")
+                    .font(.system(size: 13))
+                    .foregroundStyle(GlassTheme.inkSub)
+            }
+        }
+        .padding(20)
+    }
+
+    private func handleRowClick(_ id: String) {
+        focusedParamName = nil
+        model.selectByID(id)
+        let now = Date()
+        if let last = model.lastRowClick,
+           now.timeIntervalSince(last.date) < NSEvent.doubleClickInterval,
+           last.id == id {
+            model.lastRowClick = nil
+            onActivate(.paste)
+        } else {
+            model.lastRowClick = (date: now, id: id)
+        }
+    }
+
+    private func rowSubtitle(for prompt: Prompt) -> String {
+        if let cmd = model.commandsByID[prompt.id] {
+            if cmd.sensitive {
+                return "🔒 敏感凭据 · \(cmd.sourceLabel)"
+            }
+            let oneLine = cmd.cmd.replacingOccurrences(of: "\n", with: " ; ")
+            return oneLine.count > 52 ? String(oneLine.prefix(52)) + "…" : oneLine
+        }
+        if !prompt.keywords.isEmpty {
+            return prompt.keywords.joined(separator: " · ")
+        }
+        let oneLine = prompt.content.replacingOccurrences(of: "\n", with: " ")
+        return oneLine.count > 52 ? String(oneLine.prefix(52)) + "…" : oneLine
+    }
+
+    private func rowCategory(for prompt: Prompt) -> String {
+        if let cmd = model.commandsByID[prompt.id] {
+            return cmd.category
+        }
+        if prompt.type == .action {
+            return "AI动作"
+        }
+        return prompt.category ?? prompt.group ?? "提示词"
+    }
+
+    private func rowEntry(_ prompt: Prompt, selected: Bool, hovered: Bool, rowIndex: Int?) -> some View {
+        let isCmd = model.commandsByID[prompt.id] != nil
+        let isFav = model.favorites.contains(prompt.id)
+        return Button {
+            handleRowClick(prompt.id)
+        } label: {
+            FastGlassRowView(
+                index: rowIndex,
+                category: rowCategory(for: prompt),
+                title: prompt.title,
+                subtitle: rowSubtitle(for: prompt),
+                isFavorite: isFav,
+                selected: selected,
+                hovered: hovered
+            )
+            .equatable()
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in model.hoveredID = hovering ? prompt.id : nil }
+        .contextMenu {
+            Button(isFav ? "取消收藏" : "⭐ 收藏置顶") {
+                onToggleFavorite(prompt.id)
+            }
+            if !isCmd && prompt.type == .snippet {
+                Divider()
+                moveToMenu(prompt)
+                Divider()
+                Button("编辑提示词…") { beginEdit(prompt) }
+                Button("删除…", role: .destructive) { model.pendingDelete = prompt }
+            }
+        }
+    }
+
+    // MARK: - 6. 右栏通透白底详情与速拷胶囊区
+
+    private var rightDetailColumn: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let cmd = model.selectedCommand {
+                    commandDetailCard(cmd)
+                } else if let prompt = model.selected?.prompt {
+                    promptDetailCard(prompt)
+                } else {
+                    Text("在左侧选择一条命令或输入需求")
+                        .font(.system(size: 13))
+                        .foregroundStyle(GlassTheme.inkSub)
+                        .padding(.top, 40)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 15)
+        }
+        .onChange(of: focusedParamName) {
+            model.isEditingCommandParam = (focusedParamName != nil)
+        }
+    }
+
+    private func commandWebURL(resolved: String, tokens: [QuickCopyToken]) -> URL? {
+        let trimmed = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+        if (trimmed.lowercased().hasPrefix("http://") || trimmed.lowercased().hasPrefix("https://")),
+           !trimmed.contains(where: \.isWhitespace),
+           let u = URL(string: trimmed) {
+            return u
+        }
+        for tok in tokens {
+            let v = tok.value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if v.lowercased().hasPrefix("http://") || v.lowercased().hasPrefix("https://"),
+               let u = URL(string: v) {
+                return u
+            }
+            if v.contains(":"), !v.hasPrefix("ssh ") {
+                let parts = v.split(separator: ":")
+                if parts.count == 2, let port = Int(parts[1]),
+                   ![22, 3306, 5432, 6379, 2181, 9092, 27017, 1521].contains(port),
+                   let u = URL(string: "http://\(v)") {
+                    return u
+                }
+            }
+        }
+        return nil
+    }
+
+    private func commandDetailCard(_ cmd: CommandItem) -> some View {
+        let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        let masked = cmd.sensitive && !model.revealSensitiveInPanel
+        let displayCmd = masked
+            ? "••••••••••••••••  （默认防窥遮罩 · 按 ↩ 或 ⌘C 直接复制）"
+            : (resolved.count > 680 ? String(resolved.prefix(680)) + "…" : resolved)
+        let isFav = model.favorites.contains(cmd.id)
+        let openableURL = commandWebURL(resolved: resolved, tokens: cmd.quickTokens)
+
+        return VStack(alignment: .leading, spacing: 11) {
+            // 顶部来源面包屑 + 状态标签
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(GlassTheme.dotColor(for: cmd.category))
+                    .frame(width: 7.5, height: 7.5)
+                Text("\(cmd.category) · 来源：\(cmd.sourceLabel)")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(1)
+                Spacer()
+                if cmd.sensitive {
+                    SettingsPillBadge(text: "🔒 0600 禁止外发", tone: .danger)
+                } else if isFav {
+                    SettingsPillBadge(text: "★ 已收藏", tone: .ok)
+                }
+            }
+
+            if cmd.warn {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                    Text("风险操作提示：请核对目标环境与进程后再执行")
+                }
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color(red: 0.72, green: 0.34, blue: 0.04))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+
+            // 中文标题与用途主文
+            Text(cmd.desc.isEmpty ? cmd.title : cmd.desc)
+                .font(.system(size: 14.5, weight: .medium))
+                .foregroundStyle(GlassTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            // 通透磨砂白底命令代码与参数填空卡
+            VStack(alignment: .leading, spacing: 8) {
+                Text(displayCmd)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(masked ? GlassTheme.inkSub : GlassTheme.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if resolved.count > 680 && !masked {
+                    Text("… 共 \(resolved.count) 字符，按 ↩ 或 ⌘C 复制完整内容")
+                        .font(.system(size: 11))
+                        .foregroundStyle(GlassTheme.inkSub)
+                }
+
+                if !cmd.params.isEmpty && !cmd.sensitive {
+                    Rectangle().fill(GlassTheme.divider).frame(height: 1)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("参数填空（修改后按 ↩ 直接代入投递）")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(GlassTheme.inkSub)
+                        ForEach(cmd.params) { p in
+                            HStack(spacing: 8) {
+                                Text("<\(p.name)>")
+                                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(GlassTheme.emeraldDark)
+                                    .frame(minWidth: 66, alignment: .leading)
+                                TextField(
+                                    p.defaultValue.isEmpty ? "填入 \(p.name)" : p.defaultValue,
+                                    text: Binding(
+                                        get: { model.commandParamValues[p.name] ?? p.defaultValue },
+                                        set: { model.commandParamValues[p.name] = $0 }
+                                    )
+                                )
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(GlassTheme.emerald.opacity(0.35), lineWidth: 1)
+                                )
+                                .focused($focusedParamName, equals: p.name)
+                                .onSubmit { onActivate(.paste) }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.64), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.09), lineWidth: 1)
+            )
+
+            // 单行防折行动作胶囊排（严守铁律 ⑤）
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    GlassActionButton(
+                        title: cmd.sensitive ? "↩ 复制凭据" : (model.hostIsTerminal ? "↩ 填入终端" : "↩ 复制命令"),
+                        primary: true
+                    ) {
+                        onActivate(.paste)
+                    }
+
+                    if cmd.sensitive {
+                        GlassActionButton(title: model.revealSensitiveInPanel ? "🙈 隐藏明文" : "👁 显示明文") {
+                            model.revealSensitiveInPanel.toggle()
+                        }
+                    } else {
+                        if !model.hostIsTerminal {
+                            GlassActionButton(title: "⇧↩ 送终端") {
+                                onActivate(.shiftPaste)
+                            }
+                        }
+                        GlassActionButton(title: "⧉ 复制 ⌘C") {
+                            onActivate(.copy)
+                        }
+                        GlassActionButton(title: model.explainCard == nil ? "📖 解释 ⌘E" : "收起解释") {
+                            onActivate(.explainCommand)
+                        }
+                    }
+
+                    if let url = openableURL {
+                        GlassActionButton(title: "🌐 打开网页") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+
+                    GlassActionButton(title: isFav ? "★ 已收藏" : "☆ 收藏") {
+                        onToggleFavorite(cmd.id)
+                    }
+                }
+            }
+
+            // 关联速拷胶囊排（IP / IP:Port / 端口 / 域名 / 配对 SSH）
+            if !cmd.quickTokens.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("关联速拷（点击即复制）：")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.black.opacity(0.50))
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(cmd.quickTokens, id: \.self) { tok in
+                                Button {
+                                    PasteService.copy(tok.value)
+                                    model.notice = "⧉ 已复制：\(tok.value)"
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text("⧉")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(GlassTheme.emeraldDark)
+                                        Text(tok.label)
+                                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                            .lineLimit(1)
+                                            .foregroundStyle(GlassTheme.ink)
+                                    }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Color.white.opacity(0.74), in: Capsule())
+                                    .overlay(
+                                        Capsule().strokeBorder(GlassTheme.emerald.opacity(0.32), lineWidth: 0.9)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .help("点击复制：\(tok.value)")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 命令参数拆解白卡或本地服务器注释
+            if model.isExplaining {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在生成命令拆解说明…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(GlassTheme.inkSub)
+                }
+            } else if let explain = model.explainCard, !explain.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("📖 命令参数与安全拆解")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(GlassTheme.emeraldDark)
+                    Text(explain)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(Color.black.opacity(0.78))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.white.opacity(0.58), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(GlassTheme.emerald.opacity(0.22), lineWidth: 1)
+                )
+            } else if !cmd.comment.isEmpty {
+                Text(cmd.comment)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(Color.black.opacity(0.52))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func promptDetailCard(_ prompt: Prompt) -> some View {
+        let isAction = prompt.type == .action
+        let isFav = model.favorites.contains(prompt.id)
+        let raw = prompt.content
+        let display = raw.count > 1200 ? String(raw.prefix(1200)) + "…" : raw
+
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(GlassTheme.dotColor(for: rowCategory(for: prompt)))
+                    .frame(width: 7.5, height: 7.5)
+                Text(isAction ? "⚡ 划词动作 · 选中文字流式处理" : ([prompt.group ?? "常用", prompt.category].compactMap { $0 }.joined(separator: " · ")))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub)
+                Spacer()
+                if isFav {
+                    SettingsPillBadge(text: "★ 已收藏", tone: .ok)
+                }
+            }
+
+            Text(prompt.title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(GlassTheme.ink)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(display)
+                    .font(.system(size: 13))
+                    .foregroundStyle(GlassTheme.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if raw.count > 1200 {
+                    Text("… 共 \(raw.count) 字符，按 ↩ 粘贴完整内容")
+                        .font(.system(size: 11))
+                        .foregroundStyle(GlassTheme.inkSub)
+                }
+            }
+            .padding(12)
+            .background(Color.white.opacity(0.64), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.09), lineWidth: 1)
+            )
+
+            HStack(spacing: 7) {
+                GlassActionButton(title: isAction ? "↩ 立即执行动作" : "↩ 粘贴提示词", primary: true) {
+                    onActivate(.paste)
+                }
+                GlassActionButton(title: "⧉ 复制 ⌘C") {
+                    onActivate(.copy)
+                }
+                if !isAction {
+                    GlassActionButton(title: "✨ 处理剪贴板") {
+                        onRunPrompt(prompt)
+                    }
+                    GlassActionButton(title: "✎ 编辑") {
+                        beginEdit(prompt)
+                    }
+                }
+                GlassActionButton(title: isFav ? "★ 已收藏" : "☆ 收藏") {
+                    onToggleFavorite(prompt.id)
+                }
+            }
+        }
+    }
+
+    // MARK: - 7. 朗读、音标与结果视图
+
     @ViewBuilder private var phoneticText: some View {
         if let phonetic = model.phonetic {
             HStack(spacing: 4) {
                 Text(phonetic.ipa)
                     .font(.system(.caption, design: .monospaced))
-                if let gloss = phonetic.gloss {
-                    Text(gloss).font(.caption)
+                    .foregroundStyle(.secondary)
+                if let gloss = phonetic.gloss, !gloss.isEmpty {
+                    Text(gloss)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
         }
     }
 
-    /// 🔊/⏹ 组合按钮：朗读中全局显示 ⏹（无论读的是原文还是结果），点击即停。
     private func speechButton(text: String, help: String) -> some View {
-        Button { onToggleSpeech(text) } label: {
-            Image(systemName: model.isSpeaking ? "stop.circle" : "speaker.wave.2")
+        Button {
+            onToggleSpeech(text)
+        } label: {
+            Image(systemName: model.isSpeaking ? "stop.circle.fill" : "speaker.wave.2")
+                .font(.system(size: 13))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .foregroundStyle(model.isSpeaking ? GlassTheme.emerald : GlassTheme.inkSub)
+        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !model.isSpeaking)
         .help(help)
     }
 
-    /// ⭐ 收藏到词汇表：提炼中转进度圈，成功后变实心黄星，防重复收藏。
-    private var favoriteButton: some View {
-        Button { favorite() } label: {
-            if model.favoriting {
-                ProgressView().controlSize(.mini)
-            } else {
-                Image(systemName: model.favorited ? "star.fill" : "star")
+    private var favoriteVocabularyButton: some View {
+        Button {
+            guard !model.favorited, !model.favoriting else { return }
+            model.favoriting = true
+            onFavorite(model.activeInput, model.output, model.phonetic) { result in
+                model.favoriting = false
+                switch result {
+                case .saved(let message):
+                    model.favorited = true
+                    model.notice = message
+                case .failed(let message):
+                    model.notice = message
+                }
             }
+        } label: {
+            HStack(spacing: 4) {
+                if model.favoriting {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: model.favorited ? "star.fill" : "star")
+                }
+                Text(model.favorited ? "已收生词本" : "收生词本")
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(model.favorited ? Color(red: 0.85, green: 0.60, blue: 0.08) : GlassTheme.ink)
+            .padding(.horizontal, 9).padding(.vertical, 4.5)
+            .background(Color.white.opacity(0.75), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(Color.black.opacity(0.12), lineWidth: 0.8))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(model.favorited ? Color.yellow : .secondary)
-        .disabled(model.favoriting
-                  || model.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        .help(model.favorited ? "已收藏到词汇表" : "收藏到词汇表（自动提炼精简要点）")
+        .fixedSize(horizontal: true, vertical: false)
     }
 
-    private func favorite() {
-        guard !model.favorited, !model.favoriting else { return }
-        model.favoriting = true
-        onFavorite(model.activeInput, model.output, model.phonetic) { result in
-            model.favoriting = false
-            switch result {
-            case .saved(let message):
-                model.favorited = true
-                model.notice = message
-            case .failed(let message):
-                model.notice = message
-            }
-        }
-    }
-
-    private var resultList: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 2) {
-                    ForEach(Array(model.results.enumerated()), id: \.element.prompt.id) { index, item in
-                        row(item.prompt,
-                            selected: index == model.selection,
-                            hovered: hoveredID == item.prompt.id,
-                            number: index < 10 ? index + 1 : nil)
-                            .id(item.prompt.id)
-                            .contentShape(Rectangle())
-                            .onHover { hovering in hoveredID = hovering ? item.prompt.id : nil }
-                            // 不用 onTapGesture(count:2)+onTapGesture 组合：SwiftUI 为区分单双击
-                            // 会把单击延迟约 300ms（等双击窗口过期），手感明显卡顿（实测踩坑）。
-                            // 改为单击立即选中，300ms 内二次点击同一条才视为双击粘贴。
-                            .onTapGesture {
-                                model.selection = index
-                                let now = Date()
-                                if let last = lastRowClick, now.timeIntervalSince(last.date) < NSEvent.doubleClickInterval,
-                                   last.id == item.prompt.id {
-                                    lastRowClick = nil
-                                    onActivate(.paste)
-                                } else {
-                                    lastRowClick = (date: now, id: item.prompt.id)
-                                }
-                            }
-                            .contextMenu {
-                                // 编辑/删除只对提示词面板开放；动作面板的条目仍在设置窗口维护
-                                if !isActionMode {
-                                    moveToMenu(item.prompt)
-                                    Divider()
-                                    Button("编辑…") { beginEdit(item.prompt) }
-                                    Divider()
-                                    Button("删除…", role: .destructive) { model.pendingDelete = item.prompt }
-                                }
-                            }
-                    }
-                }
-                .padding(6)
-            }
-            .onChange(of: model.selection) {
-                if let id = model.selected?.prompt.id { proxy.scrollTo(id) }
-            }
-            .overlay {
-                if model.results.isEmpty {
-                    Text(emptyText).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
-                }
-            }
-        }
-    }
-
-    private var emptyText: String {
-        if !model.query.isEmpty { return isActionMode ? "没有匹配的动作" : "没有匹配的提示词" }
-        if !isActionMode, model.activeCategory != nil { return "该分类暂无提示词" }
-        return isActionMode ? "还没有动作\n在 prompts.yaml 中添加 type: action 的条目" : "还没有提示词"
-    }
-
-    private func row(_ prompt: Prompt, selected: Bool, hovered: Bool, number: Int?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                // 数字角标：提示可按数字键直选（0 = 第 10 条）；搜索中数字是输入内容，角标隐藏
-                if let number, model.query.isEmpty, model.phase == .choosing, !model.isFormActive, !model.isInputFallbackMode {
-                    Text("\(number == 10 ? 0 : number)")
-                        .font(.caption2.monospaced().weight(.medium))
-                        .foregroundStyle(selected ? Color.dockAccent : Color.secondary.opacity(0.6))
-                        .frame(width: 14)
-                }
-                // 分类色点：分组条目的归类一目了然（常用组条目无分类，不显示）
-                if let category = prompt.category {
-                    Circle().fill(categoryColor(category, inGroup: prompt.group ?? model.activeGroup))
-                        .frame(width: 6, height: 6)
-                }
-                Text(prompt.title)
-                    .font(.system(size: 14, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            HStack(spacing: 6) {
-                if !prompt.keywords.isEmpty {
-                    Text(prompt.keywords.joined(separator: " · "))
-                        .font(.caption)
-                        .foregroundStyle(selected ? Color.dockAccent.opacity(0.75) : Color.secondary)
-                        .lineLimit(1)
-                }
-                // ✨：剪贴板内容 + 该提示词直接跑大模型，结果在面板内显示（spec 8.1）。
-                // 动作面板的输入是选区，不显示，避免和剪贴板输入混淆。
-                // 空剪贴板直接禁用：✨ 在行内容易误触，弹警告条太吵，引导进 tooltip
-                if !isActionMode {
-                    Button { onRunPrompt(prompt) } label: {
-                        Image(systemName: "wand.and.stars")
-                            .font(.caption)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
-                    .disabled(!model.clipboardHasText)
-                    .help(model.clipboardHasText ? "用大模型处理剪贴板内容" : "剪贴板没有文本：先复制要处理的内容（⌘C）")
-                    // ⭐ 收藏（spec 8.1）：已收藏实心常显，未收藏仅悬停显示，避免满屏星标噪音
-                    favoriteButton(id: prompt.id, hovered: hovered)
-                }
-            }
-        }
-        .foregroundStyle(Color.primary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        // 悬停用中性浅底，键盘选中用低饱和绿底 + 内描边 + 左侧圆角指示条，三层都收在同一圆角里
-        .background {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(selected ? Color.dockAccent.opacity(0.13)
-                      : hovered ? Color.primary.opacity(0.055) : Color.clear)
-        }
-        .overlay {
-            if selected {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.dockAccent.opacity(0.18), lineWidth: 0.5)
-            }
-        }
-        .overlay(alignment: .leading) {
-            if selected {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(Color.dockAccent)
-                    .frame(width: 3)
-                    .padding(.vertical, 9)
-                    .padding(.leading, 3)
-            }
-        }
-        .animation(.easeOut(duration: 0.12), value: selected)
-        .animation(.easeOut(duration: 0.12), value: hovered)
-    }
-
-    private var preview: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                // 分组条目在预览顶部标注归属（色点与列表一致）
-                if let prompt = model.selected?.prompt, let category = prompt.category {
-                    HStack(spacing: 5) {
-                        Circle().fill(categoryColor(category, inGroup: prompt.group ?? model.activeGroup))
-                            .frame(width: 7, height: 7)
-                        Text([prompt.group, category].compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                Text(model.selected?.prompt.content ?? "")
-                    .font(.system(size: 13))
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-            }
-            .padding(14)
-        }
-    }
-
-    // MARK: - 分组与分类（spec 8.1，2026-12-03）
-
-    /// 搜索框下方：分组 tab（分段样式）+ 组内分类 chips。存在 group 条目时才显示。
-    private var groupBar: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    ForEach(model.groupTabs, id: \.self) { group in
-                        groupTab(group)
-                    }
-                }
-                .padding(2)
-                .background(Capsule().fill(Color.primary.opacity(0.06)))
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            if !model.groupCategories.isEmpty { categoryChips }
-        }
-        .padding(.bottom, 8)
-    }
-
-    /// 批量操作的统一出口：失败以面板 notice 提示。
     private func runBatchEdit(_ edit: PromptBatchEdit) {
         if let error = onBatchEdit(edit) { model.notice = error }
     }
@@ -461,100 +980,11 @@ struct PromptPanelView: View {
             Label("移动到", systemImage: "folder")
         }
     }
-    /// 行尾 ⭐ 收藏按钮（spec 8.1）：与词汇表收藏一致用黄色实心星。
-    private func favoriteButton(id: String, hovered: Bool) -> some View {
-        let favorited = model.favorites.contains(id)
-        return Button { onToggleFavorite(id) } label: {
-            Image(systemName: favorited ? "star.fill" : "star")
-                .font(.caption)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(favorited ? Color.yellow : Color.secondary)
-        .opacity(favorited ? 1 : (hovered ? 0.6 : 0))
-        .help(favorited ? "取消收藏（⌘D）" : "收藏（⌘D）")
-    }
-
-    private func groupTab(_ group: String) -> some View {
-        let active = model.activeGroup == group
-        return Button { model.selectGroup(group) } label: {
-            HStack(spacing: 4) {
-                if group == PromptGroups.favoritesName {
-                    Image(systemName: "star.fill")
-                        .font(.caption2)
-                        .foregroundStyle(Color.yellow.opacity(active ? 1 : 0.7))
-                }
-                Text(group).font(.caption.weight(active ? .semibold : .medium))
-                Text("\(model.count(inGroup: group))")
-                    .font(.caption2)
-                    .foregroundStyle(active ? Color.secondary : Color.secondary.opacity(0.6))
-            }
-            .padding(.horizontal, 10).padding(.vertical, 3)
-            .background {
-                if active {
-                    // 活动段「抬起」：浅底 + 微投影，macOS 分段控件的手感
-                    Capsule().fill(Color(nsColor: .controlBackgroundColor))
-                        .shadow(color: .black.opacity(0.10), radius: 1.5, y: 0.5)
-                }
-            }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(active ? Color.primary : Color.secondary)
-    }
-
-    private var categoryChips: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                categoryChip(name: nil)   // 「全部」
-                ForEach(model.groupCategories, id: \.self) { category in
-                    categoryChip(name: category)
-                }
-            }
-            .padding(.horizontal, 16)
-        }
-    }
-
-    private func categoryChip(name: String?) -> some View {
-        let active = model.activeCategory == name
-        return Button { model.selectCategory(name) } label: {
-            HStack(spacing: 4) {
-                if let name {
-                    Circle().fill(categoryColor(name, inGroup: model.activeGroup)).frame(width: 6, height: 6)
-                }
-                Text(name ?? "全部").font(.caption.weight(active ? .semibold : .medium))
-                Text("\(model.count(inGroup: model.activeGroup, category: name))")
-                    .font(.caption2)
-                    .foregroundStyle(active ? Color.secondary.opacity(0.8) : Color.secondary.opacity(0.5))
-            }
-            .padding(.horizontal, 9).padding(.vertical, 3)
-            .background(Capsule().fill(active ? Color.dockAccent.opacity(0.12) : Color.primary.opacity(0.045)))
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(active ? Color.dockAccent : Color.secondary)
-        .overlay {
-            if active {
-                Capsule().strokeBorder(Color.dockAccent.opacity(0.25), lineWidth: 0.5)
-            }
-        }
-    }
-
-    /// 范围兜底提示（spec 8.1）：当前组/分类零命中，已退回全部条目的匹配。
-    private var fallbackBar: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "info.circle").font(.caption2)
-            Text("当前范围没有命中——已显示全部提示词中的 \(model.results.count) 条").font(.caption)
-        }
-        .foregroundStyle(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16).padding(.bottom, 6)
-    }
-
-    /// 组内分类取色（2026-12-03）：分配逻辑在 Core（CategoryColors.assign），保证同组不撞色且有单测。
     func categoryColor(_ name: String, inGroup group: String) -> Color {
         let assigned = CategoryColors.assign(model.categories(inGroup: group))
         return Self.color(assigned[name] ?? CategoryColors.color(for: name))
     }
 
-    /// 无组上下文的场景（收藏 tab 跨组、预览）：稳定散列取色即可。
     func categoryColor(_ name: String) -> Color {
         Self.color(CategoryColors.color(for: name))
     }
@@ -563,66 +993,129 @@ struct PromptPanelView: View {
         Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 
-    // MARK: - 结果阶段
-
     private var resultHeader: some View {
         HStack(spacing: 10) {
-            Image(systemName: isScheduleResult ? "calendar.badge.plus" : "wand.and.stars").foregroundStyle(.secondary)
-            Text(model.activePrompt?.title ?? "").font(.system(size: 18, weight: .medium))
-            Text(model.activeTargetLabel).font(.caption).foregroundStyle(.secondary)
+            Button { onBack() } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                    Text("返回")
+                }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(GlassTheme.emeraldDark)
+            }
+            .buttonStyle(.plain)
+
+            Image(systemName: isScheduleResult ? "calendar.badge.plus" : "sparkles")
+                .foregroundStyle(GlassTheme.emerald)
+            Text(model.activePrompt?.title ?? "")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(GlassTheme.ink)
+            Text(model.activeTargetLabel)
+                .font(.caption)
+                .foregroundStyle(GlassTheme.inkSub)
             Spacer()
             switch model.phase {
             case .running:
                 ProgressView().controlSize(.small)
                 Text(isScheduleResult ? "解析中…" : model.isThinking && model.output.isEmpty ? "思考中…" : "生成中…")
-                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                    .foregroundStyle(GlassTheme.inkSub)
             case .done:
-                // 克制版状态标签（用户选定方向）：小圆点示状态色，文字用次级灰
-                HStack(spacing: 4) {
-                    Circle().fill(isScheduleResult && model.scheduleSaved == nil ? Color.orange : Color.green)
-                        .frame(width: 4, height: 4)
-                    Text(isScheduleResult ? (model.scheduleSaved == nil ? "待确认" : "已写入") : "完成")
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                SettingsPillBadge(text: isScheduleResult ? (model.scheduleSaved == nil ? "待确认" : "已写入") : "✓ 生成完成", tone: .ok)
             case .failed:
-                HStack(spacing: 4) {
-                    Circle().fill(Color.red).frame(width: 4, height: 4)
-                    Text("失败")
-                }
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                SettingsPillBadge(text: "执行失败", tone: .danger)
             case .choosing:
                 EmptyView()
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
     }
 
     private var resultBody: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let notice = model.notice, !notice.isEmpty {
+                        Text(notice)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(GlassTheme.emeraldDark)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(GlassTheme.emerald.opacity(0.12), in: Capsule())
+                    }
                     if case .failed(let message) = model.phase {
-                        Text(message).foregroundStyle(.red).padding(.bottom, 8)
+                        Text(message)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.red)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                     if isScheduleResult && model.phase == .running {
-                        // 日程解析中不显示原始 JSON：只显示原文供核对
-                        Text("正在把下面的内容解析成日程或待办…").foregroundStyle(.secondary).padding(.bottom, 6)
-                        Text(model.activeInput).foregroundStyle(.secondary)
+                        Text("正在解析为日程或待办事项…").foregroundStyle(GlassTheme.inkSub)
+                        Text(model.activeInput).foregroundStyle(GlassTheme.inkSub)
                     } else {
-                    Text(model.output)
-                        .font(.system(size: 14))
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
-                        .foregroundStyle(isScheduleResult ? .secondary : .primary)
+                        let outText = model.output.count > 6000 ? String(model.output.prefix(6000)) + "\n…（输出较长，点复制获取全文）" : model.output
+                        Text(outText)
+                            .font(.system(size: 14))
+                            .foregroundStyle(GlassTheme.ink)
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .background(Color.white.opacity(0.68), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.black.opacity(0.08), lineWidth: 1))
                     }
                     Color.clear.frame(height: 1).id("bottom")
                 }
-                .padding(16)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 14)
             }
             .onChange(of: model.output) { proxy.scrollTo("bottom", anchor: .bottom) }
         }
+    }
+
+    // MARK: - 8. 快速新增命令浅色内嵌条
+
+    private var quickAddCommandDrawer: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("⊕ 快速收录常用命令到 commands.yaml（支持 <port> 参数占位槽）")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(GlassTheme.emeraldDark)
+                Spacer()
+                Button("收起") { model.showQuickAddCommand = false }
+                    .font(.caption)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(GlassTheme.inkSub)
+            }
+            HStack(spacing: 8) {
+                TextField("中文标题（如：实时追日志）", text: $model.quickCmdTitle)
+                    .textFieldStyle(.roundedBorder)
+                TextField("Shell 命令（如：tail -n 100 -f <file>）", text: $model.quickCmdText)
+                    .textFieldStyle(.roundedBorder)
+                TextField("搜索同义词（空格分隔）", text: $model.quickCmdKeywords)
+                    .textFieldStyle(.roundedBorder)
+                GlassActionButton(title: "保存", primary: true) {
+                    let t = model.quickCmdTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let c = model.quickCmdText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !c.isEmpty else {
+                        model.notice = "请先填写 Shell 命令内容"
+                        return
+                    }
+                    if let err = onQuickAddCommand(t.isEmpty ? c : t, c, model.quickCmdKeywords) {
+                        model.notice = err
+                    } else {
+                        model.quickCmdTitle = ""
+                        model.quickCmdText = ""
+                        model.quickCmdKeywords = ""
+                        model.showQuickAddCommand = false
+                        model.notice = "✓ 已收录到 commands.yaml"
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .background(Color.white.opacity(0.58))
     }
 
     // MARK: - 新增 / 编辑表单
@@ -663,17 +1156,6 @@ struct PromptPanelView: View {
 
     // MARK: 分组管理（Tab 2）
 
-    @State private var expandedGroups: Set<String> = []
-    /// 正在重命名的分组/分类（行内输入框）。
-    @State private var renamingGroup: String?
-    @State private var renamingCategory: (group: String, category: String)?
-    @State private var renameText = ""
-    /// 「新增分组」Tab 底部的新建输入框。
-    @State private var newGroupName = ""
-    /// 正在新建分类的分组与其输入框内容（2026-12-03）。
-    @State private var newCategoryInGroup: String?
-    @State private var newCategoryName = ""
-
     private var manageGroupsForm: some View {
         VStack(alignment: .leading, spacing: 10) {
             if editableGroups.isEmpty {
@@ -691,18 +1173,18 @@ struct PromptPanelView: View {
                     }
                 }
             }
-            if let addError {
+            if let addError = model.addError {
                 Text(addError).font(.callout).foregroundStyle(.red).lineLimit(2)
             }
             Divider()
             // 新建分组（2026-12-03）：空分组存声明列表，tab 栏立即出现（0 条）
             HStack(spacing: 8) {
-                TextField("新分组名称", text: $newGroupName)
+                TextField("新分组名称", text: $model.newGroupName)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 200)
                     .onSubmit { createGroup() }
                 Button("新建分组") { createGroup() }
-                    .disabled(newGroupName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(model.newGroupName.trimmingCharacters(in: .whitespaces).isEmpty)
                 Spacer()
                 Button("完成") { model.dismissForm() }
             }
@@ -710,32 +1192,32 @@ struct PromptPanelView: View {
         .padding(16)
         .onAppear {
             // 首次进入默认展开全部分组：二级分类与「新建分类」入口一眼可见（2026-12-03）
-            if expandedGroups.isEmpty { expandedGroups = Set(editableGroups) }
+            if model.expandedGroups.isEmpty { model.expandedGroups = Set(editableGroups) }
         }
     }
 
     private func createGroup() {
-        let name = newGroupName.trimmingCharacters(in: .whitespaces)
+        let name = model.newGroupName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         if let error = onCreateGroup(name) {
-            addError = error
+            model.addError = error
             return
         }
-        addError = nil
-        newGroupName = ""
-        expandedGroups.insert(name)
+        model.addError = nil
+        model.newGroupName = ""
+        model.expandedGroups.insert(name)
     }
 
     private func createCategory(inGroup group: String) {
-        let name = newCategoryName.trimmingCharacters(in: .whitespaces)
+        let name = model.newCategoryName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         if let error = onCreateCategory(name, group) {
-            addError = error
+            model.addError = error
             return
         }
-        addError = nil
-        newCategoryName = ""
-        newCategoryInGroup = nil
+        model.addError = nil
+        model.newCategoryName = ""
+        model.newCategoryInGroup = nil
     }
 
     private var editableGroups: [String] {
@@ -744,14 +1226,14 @@ struct PromptPanelView: View {
 
     /// 分组行：folder 图标 + 展开箭头 + 重命名/删除；展开后列分类。
     private func groupTreeRow(_ group: String) -> some View {
-        let isExpanded = expandedGroups.contains(group)
+        let isExpanded = model.expandedGroups.contains(group)
         let categories = model.categories(inGroup: group)
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Button {
                     withAnimation(.easeOut(duration: 0.15)) {
-                        if isExpanded { expandedGroups.remove(group) }
-                        else { expandedGroups.insert(group) }
+                        if isExpanded { model.expandedGroups.remove(group) }
+                        else { model.expandedGroups.insert(group) }
                     }
                 } label: {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
@@ -760,21 +1242,21 @@ struct PromptPanelView: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
                 Image(systemName: "folder.fill").font(.caption).foregroundStyle(.secondary)
-                if renamingGroup == group {
-                    TextField("新名称", text: $renameText)
+                if model.renamingGroup == group {
+                    TextField("新名称", text: $model.renameText)
                         .textFieldStyle(.roundedBorder)
                         .frame(width: 160)
                         .onSubmit { commitRenameGroup(group) }
                     Button("确定") { commitRenameGroup(group) }
-                    Button("取消") { renamingGroup = nil; renameText = "" }
+                    Button("取消") { model.renamingGroup = nil; model.renameText = "" }
                 } else {
                     Text(group).font(.callout.weight(.medium))
                     Text("\(model.count(inGroup: group)) 条").font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button {
-                        renamingGroup = group
-                        renamingCategory = nil
-                        renameText = group
+                        model.renamingGroup = group
+                        model.renamingCategory = nil
+                        model.renameText = group
                     } label: {
                         Image(systemName: "pencil").font(.caption)
                     }
@@ -798,18 +1280,18 @@ struct PromptPanelView: View {
                     }
                     // 二级新建：展开分组下直接建分类（2026-12-03）
                     HStack(spacing: 6) {
-                        if newCategoryInGroup == group {
-                            TextField("新分类名称", text: $newCategoryName)
+                        if model.newCategoryInGroup == group {
+                            TextField("新分类名称", text: $model.newCategoryName)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 140)
                                 .onSubmit { createCategory(inGroup: group) }
                             Button("确定") { createCategory(inGroup: group) }
-                                .disabled(newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
-                            Button("取消") { newCategoryInGroup = nil; newCategoryName = "" }
+                                .disabled(model.newCategoryName.trimmingCharacters(in: .whitespaces).isEmpty)
+                            Button("取消") { model.newCategoryInGroup = nil; model.newCategoryName = "" }
                         } else {
                             Button {
-                                newCategoryInGroup = group
-                                newCategoryName = ""
+                                model.newCategoryInGroup = group
+                                model.newCategoryName = ""
                             } label: {
                                 Label("新建分类", systemImage: "plus.circle").font(.caption)
                             }
@@ -828,22 +1310,22 @@ struct PromptPanelView: View {
     private func categoryTreeRow(group: String, category: String) -> some View {
         HStack(spacing: 6) {
             Circle().fill(categoryColor(category, inGroup: group)).frame(width: 6, height: 6)
-            if renamingCategory?.group == group, renamingCategory?.category == category {
-                TextField("新名称", text: $renameText)
+            if model.renamingCategory?.group == group, model.renamingCategory?.category == category {
+                TextField("新名称", text: $model.renameText)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 150)
                     .onSubmit { commitRenameCategory(group: group, category: category) }
                 Button("确定") { commitRenameCategory(group: group, category: category) }
-                Button("取消") { renamingCategory = nil; renameText = "" }
+                Button("取消") { model.renamingCategory = nil; model.renameText = "" }
             } else {
                 Text(category).font(.callout)
                 Text("\(model.count(inGroup: group, category: category)) 条")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button {
-                    renamingCategory = (group, category)
-                    renamingGroup = nil
-                    renameText = category
+                    model.renamingCategory = (group, category)
+                    model.renamingGroup = nil
+                    model.renameText = category
                 } label: {
                     Image(systemName: "pencil").font(.caption2)
                 }
@@ -862,32 +1344,32 @@ struct PromptPanelView: View {
     }
 
     private func commitRenameGroup(_ group: String) {
-        let name = renameText.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != group else { renamingGroup = nil; return }
+        let name = model.renameText.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != group else { model.renamingGroup = nil; return }
         if let error = onBatchEdit(.renameGroup(from: group, to: name)) {
-            addError = error
+            model.addError = error
             return
         }
-        addError = nil
-        renamingGroup = nil
-        renameText = ""
-        if let index = expandedGroups.firstIndex(of: group) {   // 展开状态跟着新名字走
-            expandedGroups.remove(group)
-            expandedGroups.insert(name)
+        model.addError = nil
+        model.renamingGroup = nil
+        model.renameText = ""
+        if let index = model.expandedGroups.firstIndex(of: group) {   // 展开状态跟着新名字走
+            model.expandedGroups.remove(group)
+            model.expandedGroups.insert(name)
             _ = index
         }
     }
 
     private func commitRenameCategory(group: String, category: String) {
-        let name = renameText.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty, name != category else { renamingCategory = nil; return }
+        let name = model.renameText.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, name != category else { model.renamingCategory = nil; return }
         if let error = onBatchEdit(.renameCategory(group: group, from: category, to: name)) {
-            addError = error
+            model.addError = error
             return
         }
-        addError = nil
-        renamingCategory = nil
-        renameText = ""
+        model.addError = nil
+        model.renamingCategory = nil
+        model.renameText = ""
     }
 
     // MARK: 新增/编辑提示词表单
@@ -896,7 +1378,7 @@ struct PromptPanelView: View {
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("名称").font(.caption).foregroundStyle(.secondary)
-                TextField("例如：周报骨架", text: $addTitle)
+                TextField("例如：周报骨架", text: $model.addTitle)
                     .textFieldStyle(.roundedBorder)
                     .focused($addTitleFocused)
             }
@@ -906,7 +1388,7 @@ struct PromptPanelView: View {
                     Spacer()
                     // ✨：从「内容」提炼关键词（走默认模型服务）
                     Button(action: generateKeywords) {
-                        if generatingKeywords {
+                        if model.generatingKeywords {
                             ProgressView().controlSize(.mini)
                         } else {
                             Image(systemName: "wand.and.stars").font(.caption)
@@ -914,10 +1396,10 @@ struct PromptPanelView: View {
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(.secondary)
-                    .disabled(generatingKeywords)
+                    .disabled(model.generatingKeywords)
                     .help("用大模型从内容提炼关键词")
                 }
-                TextField("例如：周报 weekly 汇报", text: $addKeywords)
+                TextField("例如：周报 weekly 汇报", text: $model.addKeywords)
                     .textFieldStyle(.roundedBorder)
             }
             // 分组 + 分类两级联动（spec 8.1，2026-12-03）：组下有分类才出现分类下拉，
@@ -926,7 +1408,7 @@ struct PromptPanelView: View {
                 HStack(spacing: 24) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("分组").font(.caption).foregroundStyle(.secondary)
-                        Picker("", selection: $addGroup) {
+                        Picker("", selection: $model.addGroup) {
                             Text("常用").tag("")
                             ForEach(model.groupTabs.filter { $0 != PromptGroups.defaultName && $0 != PromptGroups.favoritesName },
                                     id: \.self) { group in
@@ -939,7 +1421,7 @@ struct PromptPanelView: View {
                     if showCategoryPicker {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("分类").font(.caption).foregroundStyle(.secondary)
-                            Picker("", selection: $addCategory) {
+                            Picker("", selection: $model.addCategory) {
                                 Text("不分类").tag("")
                                 ForEach(formCategories, id: \.self) { category in
                                     Text(category).tag(category)
@@ -952,31 +1434,31 @@ struct PromptPanelView: View {
                     Spacer()
                 }
             }
-            .onChange(of: addGroup) {
-                addCategory = ""   // 换组后旧分类不再适用
+            .onChange(of: model.addGroup) {
+                model.addCategory = ""   // 换组后旧分类不再适用
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text("内容").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $addContent)
+                TextEditor(text: $model.addContent)
                     .font(.system(size: 13))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .scrollContentBackground(.hidden)
                     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.3)))
             }
             HStack(spacing: 12) {
-                if let addError {
+                if let addError = model.addError {
                     Text(addError).font(.callout).foregroundStyle(.red).lineLimit(2)
                 }
                 Spacer()
                 Button("取消") {
-                    addError = nil
-                    clearFormState()
+                    model.addError = nil
+                    model.clearFormState()
                     model.dismissForm()
                 }
                 Button("保存") { saveForm() }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(addTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                              || addContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(model.addTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || model.addContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(16)
@@ -984,12 +1466,12 @@ struct PromptPanelView: View {
 
     /// 右键「编辑…」：回填条目并切到表单。
     private func beginEdit(_ prompt: Prompt) {
-        addTitle = prompt.title
-        addKeywords = prompt.keywords.joined(separator: " ")
-        addContent = prompt.content
-        addGroup = prompt.group ?? ""
-        addCategory = prompt.category ?? ""
-        addError = nil
+        model.addTitle = prompt.title
+        model.addKeywords = prompt.keywords.joined(separator: " ")
+        model.addContent = prompt.content
+        model.addGroup = prompt.group ?? ""
+        model.addCategory = prompt.category ?? ""
+        model.addError = nil
         model.editingPrompt = prompt
     }
 
@@ -1026,22 +1508,22 @@ struct PromptPanelView: View {
     }
 
     private func generateKeywords() {
-        let content = addContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = model.addContent.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else {
-            addError = "先填「内容」，再生成关键词"
+            model.addError = "先填「内容」，再生成关键词"
             return
         }
-        generatingKeywords = true
-        keywordRequest += 1
-        let request = keywordRequest
+        model.generatingKeywords = true
+        model.keywordRequest += 1
+        let request = model.keywordRequest
         onGenerateKeywords(content) { keywords in
-            guard request == keywordRequest else { return }   // 表单已关闭或重开，丢弃旧结果
-            generatingKeywords = false
+            guard request == model.keywordRequest else { return }   // 表单已关闭或重开，丢弃旧结果
+            model.generatingKeywords = false
             if keywords.isEmpty {
-                addError = "关键词生成失败：模型服务不可用或返回为空，稍后再试"
+                model.addError = "关键词生成失败：模型服务不可用或返回为空，稍后再试"
             } else {
-                addError = nil
-                addKeywords = keywords.joined(separator: " ")
+                model.addError = nil
+                model.addKeywords = keywords.joined(separator: " ")
             }
         }
     }
@@ -1050,7 +1532,7 @@ struct PromptPanelView: View {
 
     /// 表单当前生效的分组名（nil = 常用）。分组只能选已有值，新建在「新增分组」Tab（2026-12-03）。
     private var formGroup: String? {
-        addGroup.isEmpty ? nil : addGroup
+        model.addGroup.isEmpty ? nil : model.addGroup
     }
 
     /// 分类下拉是否出现：挂在有分类的分组下。
@@ -1065,13 +1547,13 @@ struct PromptPanelView: View {
     }
 
     private func saveForm() {
-        let title = addTitle.trimmingCharacters(in: .whitespaces)
-        let content = addContent.trimmingCharacters(in: .whitespaces)
+        let title = model.addTitle.trimmingCharacters(in: .whitespaces)
+        let content = model.addContent.trimmingCharacters(in: .whitespaces)
         // 逗号（中英文）、顿号、空白都可以作分隔符
-        let keywords = addKeywords.split(whereSeparator: { ",，、 ".contains($0) }).map(String.init)
+        let keywords = model.addKeywords.split(whereSeparator: { ",，、 ".contains($0) }).map(String.init)
         // 分组：常用 = nil；分类只在有分组时有效
         let group = formGroup
-        let category = group == nil ? nil : (addCategory.isEmpty ? nil : addCategory)
+        let category = group == nil ? nil : (model.addCategory.isEmpty ? nil : model.addCategory)
         let error: String?
         if let editing = model.editingPrompt {
             error = onUpdatePrompt(editing, title, keywords, content, group, category)
@@ -1079,120 +1561,81 @@ struct PromptPanelView: View {
             error = onAddPrompt(title, keywords, content, group, category)
         }
         if let error {
-            addError = error
+            model.addError = error
             return
         }
-        clearFormState()
+        model.clearFormState()
         model.dismissForm()
     }
 
-    /// 清空表单的所有状态。
-    private func clearFormState() {
-        addTitle = ""; addKeywords = ""; addContent = ""; addError = nil
-        addGroup = ""; addCategory = ""
-        renamingGroup = nil; renamingCategory = nil; renameText = ""
-        newGroupName = ""; newCategoryInGroup = nil; newCategoryName = ""
-    }
 
-    // MARK: - 底栏
+    // MARK: - 9. 底部极简快捷键徽章栏
 
-    private var footer: some View {
-        HStack {
-            Text(footerLeft).foregroundStyle(.secondary)
+    private var footerBar: some View {
+        HStack(spacing: 10) {
+            Text(footerCountLabel)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(GlassTheme.inkSub)
+                .fixedSize(horizontal: true, vertical: false)
+
             Spacer()
+
             if showsResult && !isScheduleResult {
-                favoriteButton
-                    .padding(.trailing, 12)
+                GlassActionButton(title: "📑 存入 Obsidian 笔记", primary: true) {
+                    onArchiveToNote()
+                }
+                favoriteVocabularyButton
+                GlassActionButton(title: "⧉ 复制结果") {
+                    PasteService.copy(model.output)
+                    model.notice = "✓ 已复制生成结果"
+                }
                 phoneticText
-                    .padding(.trailing, 8)
                 speechButton(text: model.output, help: model.isSpeaking ? "停止朗读" : "朗读结果")
-                    .padding(.trailing, 12)
-            }
-            if showsBackButton {
-                Button { onBack() } label: {
-                    Image(systemName: "chevron.backward.circle")
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help(model.phase == .running ? "取消并返回动作列表" : "返回动作列表")
-                .padding(.trailing, 12)
-            }
-            if showsAddButton {
+            } else if !model.isFormActive {
                 Button {
-                    // 每次打开都是全新表单：不继承上次/当前分组 tab 的选择（2026-12-03 用户要求）
-                    clearFormState()
-                    model.addingPrompt = true
+                    if model.domain == .prompts {
+                        model.clearFormState()
+                        model.addingPrompt = true
+                    } else {
+                        model.showQuickAddCommand.toggle()
+                    }
                 } label: {
-                    Image(systemName: "plus.circle")
+                    HStack(spacing: 3) {
+                        Image(systemName: "plus.circle")
+                        Text(model.domain == .prompts ? "新增提示词" : "新增命令")
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(GlassTheme.emeraldDark)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .help("新增提示词")
-                .padding(.trailing, 12)
+                .fixedSize(horizontal: true, vertical: false)
+
+                HStack(spacing: 10) {
+                    GlassKeyHint(key: "↩", label: model.domain == .actions ? "执行" : "上屏")
+                    GlassKeyHint(key: "⌘C", label: "复制")
+                    if model.domain == .commands {
+                        GlassKeyHint(key: "⌘E", label: "解释")
+                        GlassKeyHint(key: "⌘K", label: "AI生命令")
+                    }
+                    GlassKeyHint(key: "⇥", label: "切域")
+                    GlassKeyHint(key: "[]", label: "分类")
+                    GlassKeyHint(key: "esc", label: "关闭")
+                }
+            } else {
+                GlassKeyHint(key: "⌘↩", label: "保存")
+                GlassKeyHint(key: "esc", label: "取消")
             }
-            Text(footerHints).foregroundStyle(.secondary)
         }
-        .font(.caption)
-        .padding(.horizontal, 16).padding(.vertical, 8)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8.5)
     }
 
-    /// 只在 Prompt 面板的选择阶段显示新增入口；动作模式、结果阶段与表单激活时不显示。
-    private var showsAddButton: Bool {
-        model.mode == .prompts && !showsResult && !model.isFormActive
-    }
-
-    /// 动作模式或 ✨ 跑模型时（选完之后的所有阶段）都显示返回箭头：生成中点击取消请求，
-    /// 完成/失败点击回到列表，不关面板。
-    private var showsBackButton: Bool {
-        (isActionMode || model.runningPrompt != nil) && model.phase != .choosing
-    }
-
-    private var footerLeft: String {
+    private var footerCountLabel: String {
         if isScheduleResult {
-            return model.scheduleDraft.map { $0.kind == .event ? "日程" : "待办" } ?? "日程"
+            return model.scheduleDraft.map { $0.kind == .event ? "日程确认" : "待办确认" } ?? "日程"
         }
-        return showsResult ? "\(model.output.count) 字" : "\(model.results.count) 条"
+        return showsResult ? "输出 \(model.output.count) 字" : "\(model.results.count) 条"
     }
-
-    private var footerHints: String {
-        if model.isFormActive { return "⌘↩ 保存    esc 取消" }
-        guard isActionMode else {
-            // 分组栏在场时提示新键位；选择阶段之外不提示（结果页没有分组操作）
-            if model.phase == .choosing, model.hasGroups {
-                return "↩ 粘贴    ⌘↩ 复制    ⇥ 分组    [ ] 分类    esc 关闭"
-            }
-            return "↩ 粘贴    ⌘↩ 复制    esc 关闭"
-        }
-        switch model.phase {
-        case .choosing: return "↩ 执行    esc 关闭"
-        case .running: return "esc 取消"
-        case .failed: return "↩ 重试    esc 关闭"
-        case .done:
-            switch model.activeOutputMode {
-            case .replace: return "↩ 替换原文    ⌘↩ 复制    esc 关闭"
-            case .copy: return "已复制到剪贴板    esc 关闭"
-            case .show: return "↩ 复制    esc 关闭"
-            case .schedule:
-                return model.scheduleSaved == nil
-                    ? "↩ 写入    ⇥ 日程/待办    ← 返回    esc 关闭"
-                    : "⌘Z 撤销    ↩ 关闭    esc 关闭"
-            }
-        }
-    }
-}
-
-/// 毛玻璃背景，跟随系统深浅色。
-struct VisualEffectBackground: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let view = NSVisualEffectView()
-        // 固定浅色 vibrant 材质：深色壁纸下 behindWindow 不再把面板拖成灰紫
-        view.appearance = NSAppearance(named: .vibrantLight)
-        view.material = .popover
-        view.blendingMode = .behindWindow
-        view.state = .active
-        return view
-    }
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
 }
 
 /// 细滚动条：SwiftUI 在 macOS 上的 ScrollView 底层是 NSScrollView，滚动条样式只能在 AppKit 层替换。

@@ -73,7 +73,7 @@ if [[ -s "$denylist" ]]; then
     fi
   fi
 else
-  echo "（未配置个人信息黑名单 $denylist，跳过该项）"
+  echo "（未配置个人信息黑名单 ${denylist}，跳过该项）"
 fi
 
 if [[ $failed -eq 0 ]]; then

@@ -6,6 +6,16 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let promptPanelHotkeyID: UInt32 = 1
     private static let actionPanelHotkeyID: UInt32 = 2
+    /// ⌥C 终端命令直达。
+    private static let commandPanelHotkeyID: UInt32 = 3
+    /// commands.yaml 纯文本库（自定义命令 + AI 沉淀 + 自动项覆盖层）。
+    private var commandStoreData = CommandStoreData()
+    /// 合并后的可见命令目录（zshrc / 脚本 / Paste 看板 / 自定义 / 覆盖层），面板统一检索用。
+    private var commandCatalog: [CommandItem] = []
+    /// 包含已隐藏条目的全量命令目录，供设置后台「显示已隐藏条目」恢复与编辑用。
+    private var fullCommandCatalog: [CommandItem] = []
+    /// 最近一次 Paste 看板同步诊断状态（Schema 变更或无权限时在设置页顶部醒目告警）。
+    private var lastPasteSyncStatus: PasteSyncStatus?
     /// 版本号以应用包 Info.plist 为准（构建时由 git tag 写入）。
     private static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? PromptDockCore.version
 
@@ -57,6 +67,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.onConfirmCapture = { [weak self] capture in
             self?.captureFromExternal(text: capture.text, context: capture.context,
                                       pageURL: capture.pageURL, title: capture.title)
+        }
+        panel.onArchiveToNote = { [weak self] in self?.archiveResultToNote() }
+        panel.onQuickAddCommand = { [weak self] title, cmd, kw in
+            guard let self else { return "保存失败" }
+            return self.quickAddCommandFromPanel(title: title, cmd: cmd, keywordsRaw: kw)
         }
         // 注意：不能用 `self?.f(...) ?? "错误"`——可选链把 String? 包成 String??，成功(nil) 会被 ?? 翻成错误文案
         panel.onBatchEdit = { [weak self] edit in
@@ -125,6 +140,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.info("外部唤起 \(url.host ?? "-")：文字 \(value("text").count) 字")
             if url.host == "panel" {
                 showPanel()
+                let q = value("q")
+                if !q.isEmpty { panel.model.query = q }
                 // panel?form=add|groups 直接打开对应表单 Tab（截图验证与外部脚本用）
                 switch value("form") {
                 case "add": panel.model.addingPrompt = true
@@ -134,6 +151,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 default: break
                 }
             }
+            if url.host == "commands" {
+                toggleCommandPanel(forceOpen: true)
+                let q = value("q")
+                if !q.isEmpty { panel.model.query = q }
+            }
             if url.host == "actions" { Task { await showActionPanel() } }
             // 自然语言日程（spec 9.9）：带文字打开动作面板并预选日程动作，不自动执行
             if url.host == "schedule" {
@@ -142,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if url.host == "settings" {
                 let tab = query.first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
-                settingsWindow.show(library: state.library, tab: tab, promptID: value("id").isEmpty ? nil : value("id"))
+                presentSettings(tab: tab, promptID: value("id").isEmpty ? nil : value("id"))
             }
             // 浏览器插件等外部入口：带着选区文字打开动作面板，不依赖辅助功能读选区
             if url.host == "action" {
@@ -204,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         registerHotkeysIfChanged()
+        reloadCommandCatalog()
         panel.update(prompts: state.library.prompts)
         updateStatusIcon()
     }
@@ -622,6 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if paused {
             hotkeys.unregister(id: Self.promptPanelHotkeyID)
             hotkeys.unregister(id: Self.actionPanelHotkeyID)
+            hotkeys.unregister(id: Self.commandPanelHotkeyID)
             registeredHotkeys = [:]
             Log.info("录制快捷键，全局快捷键已暂停")
         } else {
@@ -632,9 +656,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func registerHotkeysIfChanged() {
         guard !hotkeysPaused else { return }
         let config = state.library.settings.hotkeys
+        let commandSpec = config.commandPanel ?? "option+c"
         let entries: [(UInt32, String, () -> Void)] = [
             (Self.promptPanelHotkeyID, config.promptPanel, { [weak self] in self?.togglePanel() }),
             (Self.actionPanelHotkeyID, config.actionPanel, { [weak self] in self?.toggleActionPanel() }),
+            (Self.commandPanelHotkeyID, commandSpec, { [weak self] in self?.toggleCommandPanel() }),
         ]
         for (id, text, action) in entries where registeredHotkeys[id] != text {
             do {
@@ -709,8 +735,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 面板
 
+    /// ⌥Space 智能分流：有选区 → 划词动作；无选区 → 统一检索（提示词 + 命令 + 凭据）。
+    /// 终端宿主 AX 读不到选区时不发模拟 ⌘C（避免蜂鸣与延迟），直接进统一检索。
     private func togglePanel() {
-        panel.isVisible ? panel.hide() : showPanel()
+        if panel.isVisible { panel.hide(); return }
+        guard state.library.settings.hotkeys.smartDispatch else { showPanel(); return }
+        Task { @MainActor in
+            let front = NSWorkspace.shared.frontmostApplication
+            if let selection = await SelectionService.readForSmartDispatch(frontmostApp: front) {
+                actionTarget = lastExternalApp
+                Log.info("⌥Space 分流：选区 \(selection.text.count) 字 → 划词动作")
+                presentActionPanel(selection: selection.text, sourceApp: front?.localizedName)
+            } else {
+                showPanel()
+            }
+        }
+    }
+
+    /// ⌥C 终端命令直达：统一检索面板并定位「终端命令」组（⇥ 可切到「服务器与凭据」）。
+    private func toggleCommandPanel(forceOpen: Bool = false) {
+        if panel.isVisible && !forceOpen { panel.hide(); return }
+        var notices: [String] = []
+        if state.error != nil { notices.append("配置文件有错误，当前使用上次加载成功的版本（详见菜单栏）") }
+        panel.show(mode: .prompts, prompts: state.library.prompts, frecency: currentFrecency(),
+                   notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
+                   favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
+                   declaredCategories: currentDeclaredCategories(),
+                   commandItems: commandCatalog,
+                   initialGroup: commandCatalog.isEmpty ? nil : PromptGroups.commandsGroupName)
     }
 
     private func currentFrecency() -> [String: Double] {
@@ -728,7 +780,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.show(mode: .prompts, prompts: state.library.prompts, frecency: currentFrecency(),
                    notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
-             declaredCategories: currentDeclaredCategories())
+                   declaredCategories: currentDeclaredCategories(),
+                   commandItems: commandCatalog)
     }
 
     private func toggleActionPanel() {
@@ -753,6 +806,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             notices.append("需要辅助功能权限才能读取选中文字（菜单栏 → 辅助功能权限）")
         }
+        presentActionPanel(selection: selection, sourceApp: selection.isEmpty ? nil : actionTarget?.localizedName,
+                           extraNotices: notices)
+    }
+
+    /// 动作面板装配（智能分流 / ⌥⇧Space / 外部入口共用）：选区、来源应用与提示已备好。
+    private func presentActionPanel(selection: String, sourceApp: String?, extraNotices: [String] = []) {
+        var notices = extraNotices
         let settings = state.library.settings
         if let provider = settings.providers[settings.llm.provider],
            provider.protocolType == .anthropic, !KeychainStore.hasAPIKey(provider: provider.name) {
@@ -762,9 +822,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         panel.show(mode: .actions(selection: selection), prompts: state.library.prompts,
                    frecency: currentFrecency(), notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
-                   selectionSourceApp: selection.isEmpty ? nil : actionTarget?.localizedName,
+                   selectionSourceApp: sourceApp,
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
-             declaredCategories: currentDeclaredCategories())
+                   declaredCategories: currentDeclaredCategories())
     }
 
     /// 外部入口（浏览器插件）带文字打开动作面板：不读辅助功能选区。
@@ -795,7 +855,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func captureFromExternal(text: String, context: String, pageURL: String, title: String) {
         let source = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { return }
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             var explanation = ""
             do {
                 let instruction = """
@@ -826,14 +887,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 showExternalNotice("解释生成失败，未收藏。可检查默认模型服务后重试")
                 return
             }
-            favoriteToVault(source: source, explanation: explanation, phonetic: nil, skipCondense: true) { [weak self] result in
+            favoriteToVault(source: source, explanation: explanation, phonetic: nil, skipCondense: true) { result in
                 let message: String
                 switch result {
                 case .saved(let text): message = text
                 case .failed(let error): message = error
                 }
-                DispatchQueue.main.async { self?.showExternalNotice(message) }
+                DispatchQueue.main.async { [weak self] in self?.showExternalNotice(message) }
             }
+        }
+    }
+
+    /// 结果页「📑 存入笔记」：原文 + 结果按 clipArchive 配置写入笔记目录（默认活跃 Obsidian 库的 剪藏/划词收集/）。
+    private func archiveResultToNote() {
+        let model = panel.model
+        archiveTextToNote(
+            input: model.activeInput,
+            output: model.output,
+            actionLabel: model.activePrompt?.title ?? "划词剪藏")
+    }
+
+    @discardableResult
+    private func archiveTextToNote(input: String, output: String, actionLabel: String) -> Bool {
+        let model = panel.model
+        guard !input.isEmpty || !output.isEmpty else { return false }
+        let settings = state.library.settings
+        let directory: URL
+        if let dir = settings.clipArchive.dir {
+            directory = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        } else if let vault = ObsidianVaultLocator.locate() {
+            directory = ClipNoteArchiver.defaultSubfolder(inVault: vault)
+        } else {
+            model.notice = "没有找到 Obsidian 库：请在设置 → 通用与存储 → 笔记归档里指定目录"
+            return false
+        }
+        do {
+            let fileURL = try ClipNoteArchiver.archive(
+                text: input, result: output,
+                actionLabel: actionLabel,
+                sourceApp: model.selectionSourceApp,
+                targetDirectory: directory,
+                split: settings.clipArchive.split)
+            model.notice = "已存入笔记：\(VocabularyLocator.display(fileURL))"
+            Log.info("剪藏归档：\(fileURL.path)")
+            return true
+        } catch {
+            model.notice = "存入笔记失败：\(error.localizedDescription)"
+            Log.error("剪藏归档失败：\(error.localizedDescription)")
+            return false
         }
     }
 
@@ -844,8 +945,262 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
              declaredCategories: currentDeclaredCategories())
     }
 
+    // MARK: - 终端命令引擎
+
+    private func quickAddCommandFromPanel(title: String, cmd: String, keywordsRaw: String) -> String? {
+        let trimmedCmd = cmd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedCmd.isEmpty else { return "命令不能为空" }
+        let kws = keywordsRaw.split(whereSeparator: { ",，、 ".contains($0) }).map(String.init)
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let item = CommandItem(
+            id: "cmd:custom-\(stamp)",
+            sourceKind: .custom,
+            sourceLabel: "自定义",
+            title: title.isEmpty ? trimmedCmd : title,
+            cmd: trimmedCmd,
+            category: "个人脚本",
+            keywords: kws,
+            desc: title
+        )
+        commandStoreData.custom.insert(item, at: 0)
+        do {
+            try CommandStore.save(commandStoreData, to: Paths.commandsFile)
+            reloadCommandCatalog()
+            return nil
+        } catch {
+            return "写入 commands.yaml 失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 装配完整命令目录：commands.yaml 纯文本库 + .zshrc / 脚本目录自动扫描 + Paste 看板（~/.secrets 0600）。
+    private func reloadCommandCatalog(forceSyncPaste: Bool = false) {
+        commandStoreData = CommandStore.load(from: Paths.commandsFile)
+        let settings = state.library.settings.commands
+
+        var auto: [CommandItem] = []
+        if settings.scanZshrc {
+            auto += ShellCommandScanner.scanZshrc(at: Paths.zshrcFile)
+        }
+        if settings.scanScripts {
+            auto += ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
+            auto += ShellCommandScanner.scanScriptsDirectory(at: Paths.localBinDir, displayPrefix: "~/.local/bin")
+        }
+        var pins: [CommandItem] = []
+        if settings.scanPastePinboards {
+            if forceSyncPaste {
+                let status = PastePinboardReader.syncWithStatus()
+                lastPasteSyncStatus = status
+                if let err = status.error {
+                    Log.error("Paste 看板同步告警：\(err)")
+                }
+            }
+            let loaded = PastePinboardReader.loadItems(autoSyncIfMissing: false)
+            if loaded.isEmpty {
+                if !forceSyncPaste {
+                    let status = PastePinboardReader.syncWithStatus()
+                    lastPasteSyncStatus = status
+                    pins = PastePinboardReader.loadItems(autoSyncIfMissing: false)
+                }
+                if pins.isEmpty {
+                    Log.info("Paste 看板读取为空：\(lastPasteSyncStatus?.error ?? "无记录")")
+                }
+            } else {
+                pins = loaded
+                if lastPasteSyncStatus == nil {
+                    lastPasteSyncStatus = PasteSyncStatus(ok: true, count: pins.count)
+                }
+                let sensitiveCount = pins.filter { $0.sensitive }.count
+                Log.info("Paste 看板加载 \(pins.count) 条（含凭据 \(sensitiveCount) 条）")
+            }
+        } else {
+            lastPasteSyncStatus = nil
+        }
+        auto = ShellCommandScanner.deduplicate(auto)
+        commandCatalog = CommandStore.mergeCatalog(store: commandStoreData, autoItems: auto, pinboardItems: pins, includeHidden: false)
+        fullCommandCatalog = CommandStore.mergeCatalog(store: commandStoreData, autoItems: auto, pinboardItems: pins, includeHidden: true)
+        panel.model.setCommandItems(commandCatalog)
+        Log.info("命令目录装配完成：可见 \(commandCatalog.count) 条 / 全量 \(fullCommandCatalog.count) 条")
+    }
+
+    /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘C 仅复制。
+    /// AI 候选（`ai:` 前缀）在实际使用时自动沉淀进 commands.yaml（按命令去重 / 口语问法并入搜索词）。
+    private func commitCommand(_ cmd: CommandItem, sendToTerminal: Bool?) {
+        let model = panel.model
+        let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        panel.hide()
+
+        switch sendToTerminal {
+        case .some(true):
+            let delivered = PasteService.deliverCommand(resolved, into: lastExternalApp,
+                                                        forceSendToTerminal: true,
+                                                        settings: state.library.settings.paste)
+            Log.info("命令强制送终端：\(cmd.id)，上屏=\(delivered)")
+            recordUsage(commandID: cmd.id, kind: .paste)
+        case .some(false):
+            let delivered = PasteService.deliverCommand(resolved, into: lastExternalApp,
+                                                        forceSendToTerminal: false,
+                                                        settings: state.library.settings.paste)
+            Log.info("命令投递：\(cmd.id)，上屏=\(delivered)")
+            recordUsage(commandID: cmd.id, kind: delivered ? .paste : .copy)
+        case .none:
+            PasteService.copy(resolved)
+            Log.info("命令复制：\(cmd.id)")
+            recordUsage(commandID: cmd.id, kind: .copy)
+        }
+
+        if cmd.sourceKind == .aiCandidate {
+            archiveAICommand(candidate: cmd, naturalQuery: model.query)
+        }
+    }
+
+    private func recordUsage(commandID: String, kind: UsageKind) {
+        do { try usage?.record(promptID: commandID, kind: kind) }
+        catch { Log.error("记录命令使用失败：\(error)") }
+    }
+
+    /// ⌘K AI 生命令：把搜索框的自然语言描述交给 command_provider（缺省用默认服务），候选上屏。
+    private func askAIForCommand() {
+        let model = panel.model
+        let query = model.query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else {
+            model.notice = "先在搜索框用自然语言描述想要做什么（如「查看 8080 端口被谁占了」），再按 ⌘K 生成命令"
+            return
+        }
+        guard !model.isGeneratingAI else { return }
+        let settings = state.library.settings
+        do {
+            let target = try CommandAIService.resolveCommandTarget(settings: settings)
+            let (system, user) = CommandAIService.buildSuggestPrompts(query: query, catalog: commandCatalog)
+            let rendered = RenderedAction(system: system, userMessage: user, output: .show)
+            let request = try LLMRequestBuilder.build(
+                rendered, target: target,
+                apiKey: KeychainStore.readAPIKey(provider: target.provider.name),
+                defaultEffort: settings.llm.effort)
+            model.isGeneratingAI = true
+            model.explainCard = nil
+            Log.info("AI 生命令：\(query.count) 字，服务 \(target.provider.name) · \(target.model)")
+            actionTask = Task { [weak self] in
+                var output = ""
+                do {
+                    let proto = target.provider.protocolType
+                    let stream = LLMClient.stream(request, protocol: proto) {
+                        LLMClient.sessionConfiguration(proxy: settings.network.proxy)
+                    }
+                    for try await event in stream {
+                        guard let self, !Task.isCancelled else { return }
+                        if case .text(let chunk) = event { self.panel.model.isThinking = true; output += chunk }
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    let candidates = try CommandAIService.parseSuggestedCandidates(rawOutput: output, query: query)
+                    self.panel.model.showAICandidates(candidates)
+                    self.recordHistory(title: "⌘K AI 生命令", target: "\(target.provider.name) · \(target.model)",
+                                       input: query, output: candidates.map { $0.cmd }.joined(separator: "\n"))
+                    Log.info("AI 生命令完成：\(candidates.count) 条候选")
+                } catch {
+                    guard let self, !Task.isCancelled else { return }
+                    self.panel.model.isGeneratingAI = false
+                    self.panel.model.isThinking = false
+                    self.panel.model.notice = "AI 生成失败：\(error.localizedDescription)"
+                    Log.error("AI 生命令失败：\(error.localizedDescription)")
+                }
+            }
+        } catch {
+            model.notice = "AI 生命令不可用：\(error.localizedDescription)"
+        }
+    }
+
+    /// ⌘E 解释：sensitive 命令被硬拦截只展示本地注释（绝不外发）；其余走模型拆解，本地 explain 直接展示零请求。
+    private func toggleExplainCommand(_ cmd: CommandItem) {
+        let model = panel.model
+        if model.explainCard != nil {
+            model.explainCard = nil
+            return
+        }
+        let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        switch CommandAIService.planExplain(commandText: resolved, catalog: commandCatalog) {
+        case .blockedLocalSensitive(let note):
+            model.explainCard = note
+            Log.info("命令解释：\(cmd.id) 命中敏感凭据，仅展示本地注释")
+        case .llmRequest(let system, let user):
+            guard !model.isExplaining else { return }
+            let settings = state.library.settings
+            do {
+                let target = try CommandAIService.resolveCommandTarget(settings: settings)
+                let rendered = RenderedAction(system: system, userMessage: user, output: .show)
+                let request = try LLMRequestBuilder.build(
+                    rendered, target: target,
+                    apiKey: KeychainStore.readAPIKey(provider: target.provider.name),
+                    defaultEffort: settings.llm.effort)
+                model.isExplaining = true
+                actionTask = Task { [weak self] in
+                    var output = ""
+                    do {
+                        let proto = target.provider.protocolType
+                        let stream = LLMClient.stream(request, protocol: proto) {
+                            LLMClient.sessionConfiguration(proxy: settings.network.proxy)
+                        }
+                        for try await event in stream {
+                            guard self != nil, !Task.isCancelled else { return }
+                            if case .text(let chunk) = event { output += chunk }
+                        }
+                        guard let self, !Task.isCancelled else { return }
+                        self.panel.model.isExplaining = false
+                        self.panel.model.explainCard = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.recordHistory(title: "📖 命令解释", target: "\(target.provider.name) · \(target.model)",
+                                           input: resolved, output: output)
+                    } catch {
+                        guard let self, !Task.isCancelled else { return }
+                        self.panel.model.isExplaining = false
+                        self.panel.model.notice = "解释生成失败：\(error.localizedDescription)"
+                    }
+                }
+            } catch {
+                model.notice = "解释不可用：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// AI 候选被实际使用后的自动沉淀：按命令文本在全量目录（含 zshrc/脚本/看板）去重；已有同款命令则把本次自然语言问法并入其搜索词。
+    private func archiveAICommand(candidate: CommandItem, naturalQuery: String) {
+        var store = commandStoreData
+        let (id, deduped) = CommandStore.archiveUsedAICommand(
+            candidate: candidate, naturalQuery: naturalQuery, existingCatalog: fullCommandCatalog, store: &store)
+        do {
+            try CommandStore.save(store, to: Paths.commandsFile)
+            commandStoreData = store
+            reloadCommandCatalog()
+            Log.info("AI 命令沉淀：\(id)（\(deduped ? "并入已有命令搜索词" : "新入库")）")
+        } catch {
+            Log.error("AI 命令沉淀写盘失败：\(error.localizedDescription)")
+        }
+    }
+
     private func handlePanelCommand(_ command: PanelCommand) {
         let model = panel.model
+        // 命令条目（统一检索 / ⌥C / AI 候选中选中命令时）：↩/⇧↩ 投递、⌘C 复制并沉淀、⌘E 解释、⌘K 生成
+        if model.phase == .choosing, !model.isFormActive, model.pendingCapture == nil,
+           let cmd = model.selectedCommand {
+            switch command {
+            case .paste:
+                commitCommand(cmd, sendToTerminal: false)
+            case .shiftPaste:
+                commitCommand(cmd, sendToTerminal: true)
+            case .copy:
+                commitCommand(cmd, sendToTerminal: nil)
+            case .explainCommand:
+                toggleExplainCommand(cmd)
+            case .askAICommand:
+                askAIForCommand()
+            default:
+                break
+            }
+            return
+        }
+        // 非命令选中项上 ⌘K 同样可用：把搜索框的自然语言描述交给模型
+        if command == .askAICommand, model.phase == .choosing, !model.isFormActive {
+            askAIForCommand()
+            return
+        }
         switch (model.mode, model.phase) {
         case (.prompts, .choosing):
             guard let prompt = model.selected?.prompt else { return }
@@ -905,6 +1260,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let model = panel.model
         guard !selection.isEmpty else {
             model.notice = "没有可处理的内容：选中文字后再按快捷键，或在上方输入内容"
+            return
+        }
+
+        // 免大模型本地直出动作：直接复制原文或原文直落 Obsidian 笔记
+        if !panelRun, prompt.output == .copyRaw {
+            PasteService.copy(selection)
+            record(prompt, .copy)
+            Log.info("copyRaw：\(prompt.id)（\(selection.count) 字）")
+            panel.hide()
+            return
+        }
+        if !panelRun, prompt.output == .obsidianClip {
+            if archiveTextToNote(input: selection, output: "", actionLabel: prompt.title) {
+                record(prompt, .copy)
+            }
             return
         }
 
@@ -1181,8 +1551,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let hotkeys = state.library.settings.hotkeys
         let promptKey = (try? HotkeySpec.parse(hotkeys.promptPanel))?.displayString ?? ""
+        let cmdKey = (try? HotkeySpec.parse(hotkeys.commandPanel ?? "option+c"))?.displayString ?? ""
         let actionKey = (try? HotkeySpec.parse(hotkeys.actionPanel))?.displayString ?? ""
-        menu.addItem(item("打开 Prompt 面板    \(promptKey)", #selector(menuShowPanel)))
+        menu.addItem(item("打开统一检索面板    \(promptKey)", #selector(menuShowPanel)))
+        menu.addItem(item("打开终端命令面板    \(cmdKey)", #selector(menuShowCommandPanel)))
         menu.addItem(disabled("选中文字动作    \(actionKey)"))
         menu.addItem(item("新建日程…", #selector(menuNewSchedule)))
         menu.addItem(.separator())
@@ -1193,6 +1565,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for message in hotkeyErrors.values.sorted() {
             menu.addItem(disabled("⚠️ \(message)"))
         }
+        if let pasteErr = lastPasteSyncStatus?.error, lastPasteSyncStatus?.schemaMismatch == true {
+            menu.addItem(disabled("⚠️ \(pasteErr)"))
+        }
         if !state.warnings.isEmpty {
             let warningsItem = NSMenuItem(title: "配置警告 \(state.warnings.count) 条", action: nil, keyEquivalent: "")
             let sub = NSMenu()
@@ -1200,10 +1575,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             warningsItem.submenu = sub
             menu.addItem(warningsItem)
         }
-        menu.addItem(disabled("已加载 \(state.library.prompts.count) 条提示词"))
+        let sensitiveCount = commandCatalog.filter(\.sensitive).count
+        menu.addItem(disabled("已加载 \(state.library.prompts.count) 条提示词 · \(commandCatalog.count - sensitiveCount) 条命令 · \(sensitiveCount) 条凭据"))
         menu.addItem(.separator())
 
         menu.addItem(item("设置…", #selector(menuSettings)))
+        menu.addItem(item("终端命令与看板…", #selector(menuCommandSettings)))
         menu.addItem(item("调用历史…", #selector(menuHistory)))
         menu.addItem(item("编辑提示词…", #selector(menuEdit)))
         menu.addItem(item("重新加载", #selector(menuReload)))
@@ -1262,7 +1639,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuShowPanel() { showPanel() }
 
-    @objc private func menuSettings() { settingsWindow.show(library: state.library) }
+    @objc private func menuShowCommandPanel() { toggleCommandPanel(forceOpen: true) }
+
+    @objc private func menuSettings() { presentSettings(tab: .general, promptID: nil) }
+
+    @objc private func menuCommandSettings() { presentSettings(tab: .commands, promptID: nil) }
+
+    /// 设置窗口装配：注入含隐藏项全量命令目录、Paste 同步状态、重扫回调与调用历史台账。
+    private func presentSettings(tab: SettingsTab, promptID: String?) {
+        settingsWindow.show(
+            library: state.library, tab: tab, promptID: promptID,
+            commandCatalog: fullCommandCatalog, commandStore: commandStoreData,
+            pasteSyncStatus: lastPasteSyncStatus,
+            historyEntries: historyStoreIfEnabled()?.recent() ?? [],
+            onCommandsSaved: { [weak self] store in
+                guard let self else { return }
+                self.commandStoreData = store
+                do {
+                    try CommandStore.save(store, to: Paths.commandsFile)
+                    self.reloadCommandCatalog()
+                    self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
+                } catch {
+                    Log.error("命令库写盘失败：\(error.localizedDescription)")
+                }
+            },
+            onRescanCommands: { [weak self] in
+                guard let self else { return ([], CommandStoreData(), nil) }
+                self.reloadCommandCatalog(forceSyncPaste: true)
+                return (self.fullCommandCatalog, self.commandStoreData, self.lastPasteSyncStatus)
+            },
+            onCopyHistory: { PasteService.copy($0) },
+            onClearHistory: { [weak self] in
+                self?.historyStoreIfEnabled()?.clear()
+                self?.settingsWindow.currentModel?.historyEntries = []
+            },
+            onConfigDirChanged: { [weak self] in
+                guard let self else { return }
+                self.reload()
+                self.rebuildWatcher()
+            })
+    }
+
+    /// 配置目录切换后重建文件监听：watcher 固定指向创建时的路径，不重建就收不到新目录的变化。
+    private func rebuildWatcher() {
+        watcher = FileWatcher(file: Paths.configFile) { [weak self] in
+            Log.info("检测到配置文件变化，重新加载")
+            self?.reload()
+        }
+    }
 
     @objc private func menuHistory() {
         historyWindow.show(
