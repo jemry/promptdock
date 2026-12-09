@@ -19,7 +19,9 @@ public struct QuickCopyToken: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-public struct CommandParam: Codable, Sendable, Equatable, Hashable {
+public struct CommandParam: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String { name }
+
     public var name: String
     public var defaultValue: String
 

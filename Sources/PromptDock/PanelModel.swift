@@ -35,8 +35,50 @@ enum FormTab: Equatable {
 @MainActor
 @Observable
 final class PanelModel {
+    // MARK: 终端命令引擎（2026-12-09 收编）
+
+    /// hydrate 后的完整命令目录（含速拷胶囊），由 AppDelegate 在加载/沉淀后装配。
+    private(set) var commandItems: [CommandItem] = []
+    /// 命令 id → 条目（含 AI 候选）：选中项 id 命中即为命令条目，↩ 走命令投递而非提示词粘贴。
+    private(set) var commandsByID: [String: CommandItem] = [:]
+    /// ⌘K AI 生成的候选命令：非空且处于候选态时列表只显示候选（选择阶段）。
+    private(set) var aiCandidates: [CommandItem] = []
+    var isGeneratingAI = false
+    /// ⌘E 解释卡内容；nil = 未展开。sensitive 条目只显示本地注释。
+    var explainCard: String?
+    var isExplaining = false
+
+    /// 当前选中的命令条目（常规目录或 AI 候选）。
+    var selectedCommand: CommandItem? {
+        guard let id = selected?.prompt.id else { return nil }
+        return commandsByID[id]
+    }
+
+    /// 选中命令按参数默认值渲染后的实际文本（AI 候选与普通命令一致）。
+    var selectedResolvedCommand: String? {
+        guard let cmd = selectedCommand else { return nil }
+        return CommandParameterParser.resolve(cmd.cmd, params: cmd.params, values: [:])
+    }
+
+    /// 装配命令目录：虚拟 Prompt 与真提示词一起进分组/检索管道（「终端命令」「服务器与凭据」自动成组）。
+    func setCommandItems(_ items: [CommandItem]) {
+        commandItems = items
+        commandsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        aiCandidates = []
+        if phase == .choosing { recompute() }
+    }
+
+    /// ⌘K 结果上屏：列表切换为 AI 候选（保持给出顺序），候选也进 commandsByID 走统一投递。
+    func showAICandidates(_ items: [CommandItem]) {
+        aiCandidates = items
+        for item in items { commandsByID[item.id] = item }
+        isGeneratingAI = false
+        explainCard = nil
+        recompute()
+    }
+
     /// 只在内容真的变化时重排：输入框获得焦点时会把同样的值写回一次，无条件重排会冲掉外部入口的预选（2026-12-07 实测）。
-    var query = "" { didSet { if query != oldValue { recompute() } } }
+    var query = "" { didSet { if query != oldValue { aiCandidates = []; recompute() } } }
     private(set) var results: [RankedPrompt] = []
     var selection = 0
     var notice: String?
@@ -220,6 +262,7 @@ final class PanelModel {
         guard group != activeGroup else { return }
         activeGroup = group
         activeCategory = nil
+        aiCandidates = []      // 切组离开 AI 候选态
         recompute()
     }
 
@@ -277,10 +320,15 @@ final class PanelModel {
 
     func prepare(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
                  selectionSourceApp: String? = nil, favorites: Set<String> = [],
-                 declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:]) {
+                 declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:],
+                 commandItems: [CommandItem] = [], initialGroup: String? = nil) {
         self.mode = mode
         self.selectionSourceApp = selectionSourceApp
-        self.allPrompts = prompts
+        // 命令条目转虚拟 Prompt 混入统一检索管道：「终端命令」「服务器与凭据」自动成组（spec 收编 2026-12-09）
+        self.commandItems = commandItems
+        self.commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+        self.aiCandidates = []
+        self.allPrompts = prompts + commandItems.map { $0.toVirtualPrompt() }
         self.frecency = frecency
         self.notice = notice
         self.favorites = favorites
@@ -299,7 +347,7 @@ final class PanelModel {
         editingPrompt = nil
         pendingDelete = nil
         pendingCapture = nil
-        activeGroup = PromptGroups.defaultName
+        activeGroup = initialGroup ?? PromptGroups.defaultName
         activeCategory = nil
         fallbackActive = false
         results = []        // 输入回退模式会保留已选动作，重开面板不能沿用上一次的选中项
@@ -363,6 +411,15 @@ final class PanelModel {
     }
 
     private func recompute() {
+        // ⌘K AI 候选态：列表只显示候选（保持模型给出的推荐顺序），输入或切组即退出
+        if !aiCandidates.isEmpty, mode == .prompts, phase == .choosing {
+            results = aiCandidates.enumerated().map { index, item in
+                RankedPrompt(prompt: item.toVirtualPrompt(), score: Double(aiCandidates.count - index),
+                             matchScore: 1, frecency: 0)
+            }
+            selection = 0
+            return
+        }
         let wanted: PromptType = mode == .prompts ? .snippet : .action
         let visible = allPrompts.filter { $0.type == wanted }
         fallbackActive = false

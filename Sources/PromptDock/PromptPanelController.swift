@@ -150,13 +150,15 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     func show(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
               selectionSourceApp: String? = nil, favorites: Set<String> = [],
-              declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:]) {
+              declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:],
+              commandItems: [CommandItem] = [], initialGroup: String? = nil) {
         // 打开时读一次剪贴板可跑性：空剪贴板 ✨ 直接禁用，误触不再弹橙色警告（引导进 tooltip）
         model.clipboardHasText = (NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         model.prepare(mode: mode, prompts: prompts, frecency: frecency, notice: notice,
                       selectionSourceApp: selectionSourceApp, favorites: favorites,
-                      declaredGroups: declaredGroups, declaredCategories: declaredCategories)
+                      declaredGroups: declaredGroups, declaredCategories: declaredCategories,
+                      commandItems: commandItems, initialGroup: initialGroup)
         position()
         hostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         awaitingClipboardTool = false
@@ -372,6 +374,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 keyCode: event.keyCode,
                 commandKey: event.modifierFlags.contains(.command),
                 controlKey: event.modifierFlags.contains(.control),
+                shiftKey: event.modifierFlags.contains(.shift),
                 hasMarkedText: composing
             ) else { return event }
             // handle 返回 false 表示该命令在当前场景不适用（如 ← 在搜索框里），事件放行给输入控件

@@ -6,6 +6,13 @@ public struct RankedPrompt: Sendable, Equatable {
     public var score: Double
     public var matchScore: Double
     public var frecency: Double
+
+    public init(prompt: Prompt, score: Double, matchScore: Double, frecency: Double) {
+        self.prompt = prompt
+        self.score = score
+        self.matchScore = matchScore
+        self.frecency = frecency
+    }
 }
 
 /// 模糊匹配与综合排序。算法见 docs/spec.md 第 7.2、7.3 节。纯函数，无副作用。

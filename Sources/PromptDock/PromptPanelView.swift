@@ -270,8 +270,8 @@ struct PromptPanelView: View {
                                 }
                             }
                             .contextMenu {
-                                // 编辑/删除只对提示词面板开放；动作面板的条目仍在设置窗口维护
-                                if !isActionMode {
+                                // 编辑/删除只对提示词面板开放（命令条目走设置窗口「终端命令与看板」页）；动作面板的条目仍在设置窗口维护
+                                if !isActionMode, model.commandsByID[item.prompt.id] == nil {
                                     moveToMenu(item.prompt)
                                     Divider()
                                     Button("编辑…") { beginEdit(item.prompt) }
@@ -320,6 +320,13 @@ struct PromptPanelView: View {
                     .lineLimit(1)
             }
             HStack(spacing: 6) {
+                if let cmd = model.commandsByID[prompt.id] {
+                    if cmd.sensitive {
+                        Text("🔒").font(.caption)
+                    } else {
+                        Image(systemName: "terminal").font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
                 if !prompt.keywords.isEmpty {
                     Text(prompt.keywords.joined(separator: " · "))
                         .font(.caption)
@@ -374,21 +381,143 @@ struct PromptPanelView: View {
     private var preview: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                // 分组条目在预览顶部标注归属（色点与列表一致）
-                if let prompt = model.selected?.prompt, let category = prompt.category {
-                    HStack(spacing: 5) {
-                        Circle().fill(categoryColor(category, inGroup: prompt.group ?? model.activeGroup))
-                            .frame(width: 7, height: 7)
-                        Text([prompt.group, category].compactMap { $0 }.joined(separator: " · "))
+                if let cmd = model.selectedCommand {
+                    commandPreview(cmd)
+                } else {
+                    // 分组条目在预览顶部标注归属（色点与列表一致）
+                    if let prompt = model.selected?.prompt, let category = prompt.category {
+                        HStack(spacing: 5) {
+                            Circle().fill(categoryColor(category, inGroup: prompt.group ?? model.activeGroup))
+                                .frame(width: 7, height: 7)
+                            Text([prompt.group, category].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text(model.selected?.prompt.content ?? "")
+                        .font(.system(size: 13))
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+            }
+            .padding(14)
+        }
+    }
+
+    // MARK: 命令预览卡（2026-12-09 收编）：命令文本 + 速拷胶囊 + 解释 + 动作按钮
+
+    private func commandPreview(_ cmd: CommandItem) -> some View {
+        let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        let displayCommand = resolved.count > 680 ? String(resolved.prefix(680)) + "…" : resolved
+        let groupName = cmd.sensitive || cmd.category == PromptGroups.credentialsGroupName
+            ? PromptGroups.credentialsGroupName : PromptGroups.commandsGroupName
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Circle().fill(categoryColor(cmd.category, inGroup: groupName))
+                    .frame(width: 7, height: 7)
+                Text([groupName, cmd.category, cmd.sourceLabel].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if cmd.warn {
+                    Text("⚠️ 有风险").font(.caption).foregroundStyle(.orange)
+                }
+                if cmd.sensitive {
+                    Text("🔒 敏感凭据 · 禁止外发").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Text(displayCommand)
+                .font(.system(size: 12, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+            if resolved.count > 680 {
+                Text("共 \(resolved.count) 字符，↩ 粘贴完整内容").font(.caption2).foregroundStyle(.secondary)
+            }
+            if !cmd.params.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(cmd.params) { param in
+                        Text("&lt;\(param.name)&gt;" + (param.defaultValue.isEmpty ? "（投递前手工填）" : " 默认 \(param.defaultValue)"))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Text(model.selected?.prompt.content ?? "")
-                    .font(.system(size: 13))
+            }
+            if model.isExplaining {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("解释生成中…").font(.caption).foregroundStyle(.secondary)
+                }
+            } else if let explain = model.explainCard {
+                Text(explain)
+                    .font(.system(size: 12))
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.dockAccent.opacity(0.08)))
+            }
+            if !cmd.desc.isEmpty {
+                Text(cmd.desc).font(.caption).frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+            if !cmd.comment.isEmpty {
+                Text(cmd.comment).font(.caption).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
-            .padding(14)
+            if !cmd.quickTokens.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(cmd.quickTokens, id: \.self) { token in
+                            Button {
+                                PasteService.copy(token.value)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "doc.on.doc").font(.caption2)
+                                    Text(token.label).lineLimit(1)
+                                }
+                                .font(.caption)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Capsule().fill(Color.dockAccent.opacity(0.12)))
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("复制：\(token.value)")
+                        }
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                if !cmd.sensitive {
+                    Button {
+                        onActivate(.explainCommand)
+                    } label: {
+                        Text(model.explainCard == nil ? "📖 解释 ⌘E" : "收起解释")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.dockAccent)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                if resolved.lowercased().hasPrefix("http") {
+                    Button {
+                        if let url = URL(string: resolved) { NSWorkspace.shared.open(url) }
+                    } label: {
+                        Text("🌐 打开网页")
+                    }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(Color.dockAccent)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                Button {
+                    onActivate(.shiftPaste)
+                } label: {
+                    Text("⇧↩ 送终端")
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(Color.dockAccent)
+                .fixedSize(horizontal: true, vertical: false)
+                if model.aiCandidates.isEmpty {
+                    Text("⌘K 用自然语言生成命令")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 
