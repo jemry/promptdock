@@ -573,6 +573,55 @@ settings:
 
 **不做（第一版）**：一段话拆多条、重复日程、邀请参会人、修改已有日程、写入第三方待办工具。
 
+## 16. 终端命令引擎（2026-12-09，feat/command-engine 收编）
+
+把工作台验证定型的命令面板能力收编进 PromptDock，纯 Swift 零外部依赖。
+
+### 16.1 快捷键与分流
+
+| 快捷键 | 行为 |
+|---|---|
+| ⌥Space（智能分流，可关） | 有选区 → 划词动作面板；无选区 → 统一检索（提示词 + 命令 + 凭据混排）。终端宿主 AX 读不到选区时不发模拟 ⌘C，直接进统一检索 |
+| ⌥C（`settings.hotkeys.command_panel`，默认 ⌥C） | 命令直达：统一检索面板定位「终端命令」组，⇥ 可切「服务器与凭据」组 |
+
+### 16.2 四层本机存储
+
+| 层 | 位置 | 说明 |
+|---|---|---|
+| 提示词 | `prompts.yaml`（目录可配，偏好存 UserDefaults） | 纯文本；切换目录自动拷贝旧文件零丢数 |
+| 命令库 | `commands.yaml`（同目录） | custom（自定义 + AI 沉淀）+ overrides（自动项覆盖层，键=条目 id 或命令全文）；JSON/YAML 双格式解析 |
+| Frecency 与历史 | `usage.sqlite` / `history.sqlite`（固定 App 数据目录） | 命令使用复用提示词的 usage 通道 |
+| Paste 看板 | `~/.secrets/promptdock-pinboards.json`（强制 0600） | 服务器/凭据隔离库，不进网盘与模型上下文；PastePinboardReader 只读 Paste SQLite 同步并保留本地深度注释 |
+
+命令条目来源：`.zshrc`（跳过 export 密钥行）、`~/scripts` 与 `~/.local/bin`、Paste 看板、commands.yaml custom、AI 实时候选；合并去重后经 `toVirtualPrompt()` 混入统一检索管道，「终端命令」「服务器与凭据」自动成组。迁移：`scripts/migrate_from_cmdx.py`（只读源、幂等，把旧 cmdx 看板 86 条与口语词典 61 条无损迁入）。
+
+### 16.3 命令交互
+
+| 操作 | 行为 |
+|---|---|
+| ↩（终端宿主） | 命令剥离首尾换行后粘贴上屏，**绝不自动敲回车执行** |
+| ↩（非终端） | 复制到剪贴板；⇧↩ 强制送终端 |
+| ⌘C | 复制；AI 候选（`ai:` 前缀）在 ↩/⌘C 时自动沉淀进 commands.yaml（按命令文本去重，已有同款则把本次自然语言问法并入搜索词）并累加 frecency |
+| ⌘E | 解释命令：sensitive 命中时硬拦截外发，只展示本地注释；其余走 command_provider 拆解，结果入历史台账 |
+| ⌘K | 用搜索框自然语言生成 1~3 条候选命令（优先推荐本机已有命令），候选上屏后 ↩/⌘C 即沉淀 |
+| 右栏 | 速拷胶囊（QuickCopyToken：IP、IP:Port、端口、纯字母域名、配对 ssh root@IP，hydrate 预计算）；URL 条目「🌐 打开网页」；参数按默认值渲染 |
+
+安全铁律：`sensitive == true` 的条目严禁拼入任何发往外部 LLM 的上下文（suggest 目录过滤 + explain 双拦截）；命令投递只走本机剪贴板/粘贴，不自动执行。
+
+### 16.4 SwiftUI 零卡顿铁律
+
+① 禁 `.onTapGesture(count: 2)`（单击延迟 300ms），用单击选中 + 时间窗双击判定；② 列表用 `VStack + ForEach(items)` 绑唯一主键，禁 `indices + LazyVStack`；③ `hydrate()` 预计算检索串与胶囊；④ 列表滚动禁动画；⑤ 长文本截 680 字展示，按钮 `fixedSize` 单行。
+
+### 16.5 设置后台五页签
+
+通用与存储（快捷键/智能分流/配置目录自选/笔记归档/扫描源）· 模型服务（五套预设模板一键套用、⚡ 测试连通性、⌘K 场景绑定 command_provider）· 终端命令与看板（搜索、编辑写覆盖层不碰源、自定义与 AI 沉淀可删、胶囊预览）· 提示词与动作 · 调用历史台账（统计卡 + 类型筛选，含 ⌘K 生命令与命令解释）。
+
+本机 CommandLineTools 无 libSwiftUIMacros.dylib：视图禁用 `@State`，状态统一收拢到 `@Observable` 模型类（PanelModel / SettingsModel）经 `@Bindable` 绑定；`make test` 需挂载 libTestingMacros 插件（Makefile 已处理）。
+
+### 16.6 笔记归档
+
+动作结果页「📑 存入笔记」把原文 + 结果写入归档目录：默认自动关联活跃 Obsidian 库的 `剪藏/划词收集/`（`ObsidianVaultLocator`），可在设置页手选任意目录；拆分四档：按主题（同月同主题追加同一 .md）/ 按月 / 按日 / 单条独立（`ClipNoteArchiver`，Core 带测试）。
+
 ## 10. 扩展方向（P2 候选）
 
 | 能力 | 设计要点 |
@@ -651,3 +700,12 @@ promot-management/
 2. 每个任务先写测试再实现；全部单测通过后再进入手动验证。
 3. 完成后按第 3 节验收标准逐项实测并截图，用户亲自实测通过后，以 `--no-ff` 合并到 `main`。
 4. commit message 不添加任何 AI 署名或生成标记。
+
+### 16.6 免模型本地划词动作与 Paste 版本探测（2026-12-09 补充）
+
+- **`OutputMode` 本地直出模式**：
+  - `copy_raw`：不调用大模型，直接将当前选区原文写入系统剪贴板、记一次 usage 并收起面板（跨浏览器/任意软件复用同一套划词工作流）。
+  - `obsidian_clip`：不调用大模型，直接将当前选区原文连同来源应用名经 `ClipNoteArchiver` 归档至活跃 Obsidian 库的 `剪藏/划词收集/`（或手动指定的归档目录），并在面板顶部提示落盘路径。
+  - `OutputMode.isLocalAction` 标识免模型本地直出模式；`SettingsWindow` 动作编辑页与 `ConfigWriter` 同步支持读写。
+- **Paste SQLite Schema 版本探测（`PasteSyncStatus`）**：
+  - 同步前校验核心表/列结构与 ZLIB 解码非空率；当 Paste 升级变更库表结构导致解析不兼容时返回 `schemaMismatch = true` 与明确错误提示，避免静默清空本地 `0600` 缓存。
