@@ -39,8 +39,19 @@ struct HistoryView: View {
         }
     }
 
+    private func kindBadge(_ title: String) -> String {
+        if title.contains("AI 生命令") { return "⌘K 生命令" }
+        if title.contains("命令解释") { return "📖 解释" }
+        return "⚡ 划词"
+    }
+
     private func historyLabel(_ entry: HistoryEntry) -> some View {
         HStack(spacing: 8) {
+            Text(kindBadge(entry.title))
+                .font(.caption2)
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.dockAccent.opacity(0.12)))
+                .fixedSize()
             VStack(alignment: .leading, spacing: 2) {
                 Text(entry.title).font(.system(size: 13, weight: .medium))
                 Text(entry.input.prefix(60).replacingOccurrences(of: "\n", with: " ⏎ "))
@@ -69,7 +80,6 @@ struct HistoryView: View {
             ScrollView {
                 Text(entry.output)
                     .font(.system(size: 12))
-                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .frame(maxHeight: 260)
@@ -82,7 +92,6 @@ struct HistoryView: View {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(text)
                 .font(.system(size: 12))
-                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.3)))

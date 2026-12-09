@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import PromptDockCore
 
@@ -178,5 +179,155 @@ import Testing
         )
         let ranked = Matcher.rank(prompts: [cmdPrompt, sensPrompt], frecency: [:], query: "bwx", skipContentIDs: ["pin:pwd"])
         #expect(ranked.map(\.prompt.id) == ["cmd:net"])
+    }
+
+    @Test func sensitiveVirtualPromptMatchesHostIPInCommentWithoutExposingPasswordInSearch() {
+        let cred = CommandItem(
+            id: "pin:db-prod",
+            sourceKind: .pinboard,
+            sourceLabel: "Paste · DB",
+            title: "核心数据库只读账号口令",
+            cmd: "TopSecretVaultPass88",
+            category: PromptGroups.credentialsGroupName,
+            keywords: ["数据库", "只读"],
+            desc: "示例环境账密",
+            comment: "# 关联实例 198.51.100.42:3306 备库",
+            sensitive: true
+        )
+        let vp = cred.toVirtualPrompt()
+        #expect(vp.content.isEmpty)
+
+        // 搜备注里的 IP 能秒搜出该凭据卡片
+        let byIP = Matcher.rank(prompts: [vp], frecency: [:], query: "198.51.100.42", skipContentIDs: [cred.id])
+        #expect(byIP.map(\.id) == ["pin:db-prod"])
+
+        // 搜密码明文片段绝对 0 命中
+        let byPwd = Matcher.rank(prompts: [vp], frecency: [:], query: "VaultPass88", skipContentIDs: [cred.id])
+        #expect(byPwd.isEmpty)
+    }
+
+    @Test func pastePinboardSchemaProbeDetectsSchemaChangesAndPreservesExistingVault() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let secretFile = dir.appendingPathComponent("pinboards.json")
+        let seed = CommandItem(
+            id: "pin:seed-1",
+            sourceKind: .pinboard,
+            sourceLabel: "Paste",
+            title: "既有缓存条目",
+            cmd: "echo cached",
+            category: "备忘"
+        )
+        try PastePinboardReader.saveSecretFile([seed], to: secretFile)
+
+        // 验证 0600 权限
+        let attrs = try FileManager.default.attributesOfItem(atPath: secretFile.path)
+        let posix = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        #expect((posix & 0o777) == 0o600)
+
+        // 构造一个表结构不匹配的 SQLite 数据库模拟 Paste 大版本升级
+        let fakeDB = dir.appendingPathComponent("paste_upgraded.sqlite")
+        var db: OpaquePointer?
+        #expect(sqlite3_open(fakeDB.path, &db) == SQLITE_OK)
+        sqlite3_exec(db, "CREATE TABLE ZLISTENTITY (Z_PK INTEGER PRIMARY KEY, ZNAME TEXT);", nil, nil, nil)
+        sqlite3_close(db)
+
+        let status = PastePinboardReader.syncWithStatus(pasteDB: fakeDB, secretFile: secretFile)
+        #expect(!status.ok)
+        #expect(status.schemaMismatch)
+        #expect(status.error?.contains("Paste 库格式已变更") == true)
+        #expect(status.count == 1)
+
+        // 确认既有缓存未被静默清空
+        let remaining = PastePinboardReader.loadItems(secretFile: secretFile, pasteDB: fakeDB, autoSyncIfMissing: false)
+        #expect(remaining.count == 1)
+        #expect(remaining.first?.id == "pin:seed-1")
+    }
+
+    @Test func loopbackURLForcesDirectConnectionBypassingProxy() {
+        let proxy = ProxySetting(host: "127.0.0.1", port: 7890)
+        let ollamaURL = URL(string: "http://localhost:11434/v1/chat/completions")!
+        let litellmURL = URL(string: "http://127.0.0.1:4000/v1/chat/completions")!
+        let cloudURL = URL(string: "https://open.bigmodel.cn/api/paas/v4/chat/completions")!
+
+        #expect(LLMClient.isLoopback(ollamaURL))
+        #expect(LLMClient.isLoopback(litellmURL))
+        #expect(!LLMClient.isLoopback(cloudURL))
+
+        let localCfg = LLMClient.sessionConfiguration(proxy: proxy, targetURL: ollamaURL)
+        #expect(localCfg.connectionProxyDictionary?.isEmpty == true)
+
+        let cloudCfg = LLMClient.sessionConfiguration(proxy: proxy, targetURL: cloudURL)
+        #expect(cloudCfg.connectionProxyDictionary?["HTTPPort"] as? Int == 7890)
+    }
+
+    @Test func clipNoteArchiverWritesFormattedMarkdownBySplitMode() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fixedDate = Date(timeIntervalSince1970: 1_796_800_000)
+        let outTopic = try ClipNoteArchiver.archive(
+            text: "Selected snippet",
+            result: "Translated output",
+            actionLabel: "英文精译",
+            sourceApp: "Safari",
+            targetDirectory: dir,
+            split: .topic,
+            now: fixedDate
+        )
+        #expect(outTopic.lastPathComponent.hasSuffix("Selected snippet.md"))
+        let body = try String(contentsOf: outTopic, encoding: .utf8)
+        #expect(body.contains("Selected snippet"))
+        #expect(body.contains("Translated output"))
+        #expect(body.contains("Safari"))
+
+        let outMonth = try ClipNoteArchiver.archive(
+            text: "Another note",
+            result: "Summary",
+            actionLabel: "提炼要点",
+            sourceApp: "Arc",
+            targetDirectory: dir,
+            split: .month,
+            now: fixedDate
+        )
+        #expect(outMonth.lastPathComponent == "2026-12.md")
+    }
+
+    @Test func localActionOutputModesParseAndRoundTrip() throws {
+        let yaml = """
+        version: 1
+        prompts:
+          - id: copy-raw
+            title: 复制原文
+            type: action
+            keywords: [复制, copy]
+            content: "{selection}"
+            output: copy_raw
+          - id: collect-raw
+            title: 直接收藏到笔记
+            type: action
+            keywords: [收藏, clip]
+            content: "{selection}"
+            output: obsidian_clip
+        """
+        let result = try PromptLibraryParser.parse(yaml)
+        #expect(result.warnings.isEmpty)
+        #expect(result.library.prompts.count == 2)
+        #expect(result.library.prompts[0].output == .copyRaw)
+        #expect(result.library.prompts[0].output?.isLocalAction == true)
+        #expect(result.library.prompts[1].output == .obsidianClip)
+        #expect(result.library.prompts[1].output?.isLocalAction == true)
+        #expect(OutputMode.show.isLocalAction == false)
+
+        var modified = result.library
+        modified.prompts[0].title = "复制选中原文"
+        let written = try ConfigWriter.update(yaml, from: result.library, to: modified)
+        let reparsed = try PromptLibraryParser.parse(written)
+        #expect(reparsed.warnings.isEmpty)
+        let expectedOutputs: [OutputMode?] = [.copyRaw, .obsidianClip]
+        #expect(reparsed.library.prompts.map { $0.output } == expectedOutputs)
     }
 }

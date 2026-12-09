@@ -16,8 +16,10 @@ final class SettingsWindowController {
     /// - Parameter promptID: 提示词页打开时选中的条目（截图验证与外部脚本用）；找不到时选第一条。
     func show(library: PromptLibrary, tab: SettingsTab = .general, promptID: String? = nil,
               commandCatalog: [CommandItem] = [], commandStore: CommandStoreData = CommandStoreData(),
+              pasteSyncStatus: PasteSyncStatus? = nil,
               historyEntries: [HistoryEntry] = [],
               onCommandsSaved: ((CommandStoreData) -> Void)? = nil,
+              onRescanCommands: (() -> ([CommandItem], CommandStoreData, PasteSyncStatus?))? = nil,
               onCopyHistory: ((String) -> Void)? = nil,
               onClearHistory: (() -> Void)? = nil,
               onConfigDirChanged: (() -> Void)? = nil) {
@@ -28,9 +30,11 @@ final class SettingsWindowController {
         }
         model.onSave = { [weak self] base, target in self?.onSave?(base, target) }
         model.onHotkeyRecording = { [weak self] in self?.onHotkeyRecording?($0) }
+        model.pasteSyncStatus = pasteSyncStatus
         model.loadCommands(catalog: commandCatalog, store: commandStore)
         model.historyEntries = historyEntries
         model.onCommandsSaved = onCommandsSaved
+        model.onRescanCommands = onRescanCommands
         model.onCopyHistory = onCopyHistory
         model.onClearHistory = onClearHistory
         model.onConfigDirChanged = onConfigDirChanged
@@ -40,11 +44,13 @@ final class SettingsWindowController {
             window.contentViewController = host
         } else {
             let w = NSWindow(contentViewController: host)
-            w.title = "PromptDock 设置"
+            w.title = "PromptDock 管理中心"
+            w.appearance = NSAppearance(named: .aqua)
+            w.contentMinSize = NSSize(width: 880, height: 580)
             w.styleMask = NSWindow.StyleMask(arrayLiteral: .titled, .closable, .miniaturizable, .resizable)
             // 通用页加了「词汇收藏」分组，默认高度要能一屏放下；小屏不超过可用高度
             let available = (NSScreen.main?.visibleFrame.height ?? 900) - 60
-            w.setContentSize(NSSize(width: 860, height: min(820, available)))
+            w.setContentSize(NSSize(width: 940, height: min(650, available)))
             w.isReleasedWhenClosed = false
             w.center()
             window = w
@@ -218,7 +224,10 @@ final class SettingsModel {
     var commandRows: [CommandItem] = []
     var commandSelection: String?
     var commandQuery = ""
+    var commandSourceFilter = "all"
     var commandShowHidden = false
+    var cmdRevealSensitive = false
+    var pasteSyncStatus: PasteSyncStatus?
     /// 编辑表单草稿（本机无 SwiftUIMacros，不能 @State，统一放模型层）。
     var cmdTitle = ""
     var cmdText = ""
@@ -233,21 +242,62 @@ final class SettingsModel {
     var cmdWarn = false
     private(set) var commandStore = CommandStoreData()
     var onCommandsSaved: ((CommandStoreData) -> Void)?
+    var onRescanCommands: (() -> ([CommandItem], CommandStoreData, PasteSyncStatus?))?
 
     func loadCommands(catalog: [CommandItem], store: CommandStoreData) {
         commandRows = catalog
         commandStore = store
-        if commandSelection == nil { commandSelection = catalog.first?.id }
+        if commandSelection == nil || !catalog.contains(where: { $0.id == commandSelection }) {
+            commandSelection = catalog.first(where: { !$0.hidden })?.id ?? catalog.first?.id
+        }
         syncCommandDraft()
+    }
+
+    func rescanAndSyncCommands() {
+        guard let rescan = onRescanCommands else { return }
+        let (catalog, store, status) = rescan()
+        pasteSyncStatus = status
+        loadCommands(catalog: catalog, store: store)
+        if let status, !status.ok, let err = status.error {
+            show(err, error: true)
+        } else {
+            show("已重扫并同步：共 \(catalog.filter { !$0.hidden }.count) 条可用条目", error: false)
+        }
+    }
+
+    var commandSourceStats: (zshrcAndScript: Int, pinboard: Int, customAndAI: Int) {
+        var zs = 0, pb = 0, cu = 0
+        for c in commandRows where !c.hidden || commandShowHidden {
+            switch c.sourceKind {
+            case .autoZshrc, .autoScript: zs += 1
+            case .pinboard: pb += 1
+            case .custom, .aiArchived, .aiCandidate: cu += 1
+            }
+        }
+        return (zs, pb, cu)
     }
 
     var filteredCommands: [CommandItem] {
         commandRows.filter { cmd in
             if cmd.hidden && !commandShowHidden { return false }
+            switch commandSourceFilter {
+            case "shell":
+                if cmd.sourceKind != .autoZshrc && cmd.sourceKind != .autoScript { return false }
+            case "cred":
+                if !cmd.sensitive && cmd.category != PromptGroups.credentialsGroupName { return false }
+            case "pinboard":
+                if cmd.sourceKind != .pinboard { return false }
+            case "custom":
+                if cmd.sourceKind != .custom && cmd.sourceKind != .aiArchived { return false }
+            default:
+                break
+            }
             let q = commandQuery.trimmingCharacters(in: .whitespaces).lowercased()
             if q.isEmpty { return true }
-            return [cmd.title, cmd.cmd, cmd.category, cmd.desc, cmd.comment]
-                .contains { $0.lowercased().contains(q) }
+            let fields = cmd.sensitive
+                ? [cmd.title, cmd.category, cmd.desc, cmd.comment]
+                : [cmd.title, cmd.cmd, cmd.category, cmd.desc, cmd.comment]
+            return fields.contains { $0.lowercased().contains(q) }
                 || cmd.keywords.contains { $0.lowercased().contains(q) }
                 || cmd.quickTokens.contains { $0.value.lowercased().contains(q) }
         }
@@ -275,6 +325,7 @@ final class SettingsModel {
     }
 
     private func syncCommandDraft() {
+        cmdRevealSensitive = false
         guard let i = selectedCommandIndex else {
             cmdTitle = ""; cmdText = ""; cmdCategory = ""; cmdKeywords = ""
             cmdDesc = ""; cmdComment = ""; cmdHidden = false; cmdSensitive = false
@@ -402,25 +453,28 @@ final class SettingsModel {
 
     var historyEntries: [HistoryEntry] = []
     var historyQuery = ""
+    var historyKindFilter = "all"
+    var expandedHistoryID: Int64?
+    var customConfigDirTick = 0
     var onCopyHistory: ((String) -> Void)?
     var onClearHistory: (() -> Void)?
 
     var filteredHistory: [HistoryEntry] {
         let q = historyQuery.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return historyEntries }
-        return historyEntries.filter {
-            [$0.title, $0.target, $0.input, $0.output].contains { $0.lowercased().contains(q) }
+        return historyEntries.filter { entry in
+            switch historyKindFilter {
+            case "cmd_gen":
+                if !entry.title.contains("AI 生命令") { return false }
+            case "cmd_exp":
+                if !entry.title.contains("命令解释") { return false }
+            case "action":
+                if entry.title.contains("AI 生命令") || entry.title.contains("命令解释") { return false }
+            default:
+                break
+            }
+            guard !q.isEmpty else { return true }
+            return [entry.title, entry.target, entry.input, entry.output].contains { $0.lowercased().contains(q) }
         }
-    }
-
-    /// ⌘K 生命令与命令解释走 recordHistory 时以标题区分类型，这里按标题归类筛选。
-    var historyKinds: [(label: String, filter: (HistoryEntry) -> Bool)] {
-        [
-            ("全部", { _ in true }),
-            ("⌘K AI 生命令", { $0.title.contains("AI 生命令") }),
-            ("📖 命令解释", { $0.title.contains("命令解释") }),
-            ("⚡ 划词动作", { !$0.title.contains("AI 生命令") && !$0.title.contains("命令解释") }),
-        ]
     }
 
     // MARK: 配置目录切换回调
@@ -487,158 +541,349 @@ final class SettingsModel {
     }
 }
 
+
 struct SettingsView: View {
     @Bindable var model: SettingsModel
 
     var body: some View {
         VStack(spacing: 0) {
-            TabView(selection: $model.tab) {
-                GeneralTab(model: model).tabItem { Text("通用与存储") }.tag(SettingsTab.general)
-                ProvidersTab(model: model).tabItem { Text("模型服务") }.tag(SettingsTab.providers)
-                CommandsTab(model: model).tabItem { Text("终端命令与看板") }.tag(SettingsTab.commands)
-                PromptsTab(model: model).tabItem { Text("提示词与动作") }.tag(SettingsTab.prompts)
-                HistoryTab(model: model).tabItem { Text("调用历史台账") }.tag(SettingsTab.history)
+            // 顶部原生胶囊分段页签栏（1:1 复刻 HTML 原型第二节 .mac-titlebar）
+            HStack(spacing: 12) {
+                HStack(spacing: 3) {
+                    topTabButton(.general, label: "⚙️ 通用与存储")
+                    topTabButton(.providers, label: "🔌 模型服务 (localhost/GLM)")
+                    topTabButton(.commands, label: "⌨️ 终端命令与看板")
+                    topTabButton(.prompts, label: "✦ 提示词与动作")
+                    topTabButton(.history, label: "📊 调用历史台账")
+                }
+                .padding(3.5)
+                .background(Color.black.opacity(0.06), in: Capsule())
             }
-            .padding([.top, .horizontal], 12)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(Color.white)
 
-            HStack {
-                if let message = model.message {
-                    Text(message)
-                        .foregroundStyle(model.isError ? Color.red : Color.secondary)
-                        .lineLimit(2)
-                        .textSelection(.enabled)
+            Rectangle().fill(GlassTheme.divider).frame(height: 1)
+
+            // 主体内容区
+            Group {
+                switch model.tab {
+                case .general:
+                    GeneralTab(model: model)
+                case .providers:
+                    ProvidersTab(model: model)
+                case .commands:
+                    CommandsTab(model: model)
+                case .prompts:
+                    PromptsTab(model: model)
+                case .history:
+                    HistoryTab(model: model)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(GlassTheme.canvas)
+
+            Rectangle().fill(GlassTheme.divider).frame(height: 1)
+
+            // 底部保存状态栏
+            HStack(spacing: 10) {
+                if let message = model.message, !message.isEmpty {
+                    HStack(spacing: 5) {
+                        Image(systemName: model.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        Text(message)
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(model.isError ? Color.red : GlassTheme.emeraldDark)
+                } else {
+                    Text("修改后点「保存全局配置」写入 prompts.yaml（自动保留 .bak 备份）")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(GlassTheme.inkSub)
                 }
                 Spacer()
-                Text("保存后写入 prompts.yaml（原文件备份为 prompts.yaml.bak）")
-                    .font(.caption).foregroundStyle(.secondary)
-                Button("保存") { model.save() }
-                    .keyboardShortcut("s", modifiers: .command)
-                    .buttonStyle(.borderedProminent)
+                GlassActionButton(title: "保存全局配置  ⌘S", primary: true) {
+                    model.save()
+                }
+                .keyboardShortcut("s", modifiers: .command)
             }
-            .padding(12)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(Color.white)
         }
-        .frame(minWidth: 780, minHeight: 560)
-        .tint(Color.dockAccent)
+        .frame(minWidth: 880, minHeight: 580)
+        .environment(\.colorScheme, .light)
+        .tint(GlassTheme.emerald)
+    }
+
+    private func topTabButton(_ tab: SettingsTab, label: String) -> some View {
+        let active = model.tab == tab
+        return Button {
+            model.tab = tab
+        } label: {
+            Text(label)
+                .font(.system(size: 12.5, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(active ? GlassTheme.ink : Color.black.opacity(0.62))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 5.5)
+                .background {
+                    if active {
+                        Capsule()
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
     }
 }
+
+// MARK: - Tab 1: ⚙️ 通用与存储（分组白卡表单，1:1 对齐 HTML 原型）
 
 private struct GeneralTab: View {
     @Bindable var model: SettingsModel
 
     var body: some View {
-        Form {
-            Section("快捷键") {
-                hotkeyRow("智能主面板（⌥Space 分流）", key: "prompt", text: $model.general.promptPanel)
-                hotkeyRow("划词动作面板", key: "action", text: $model.general.actionPanel)
-                hotkeyRow("终端命令直达（默认 ⌥C）", key: "command", text: $model.general.commandPanel)
-                Toggle("⌥Space 智能分流（有选区→划词动作，无选区→统一检索）", isOn: $model.general.smartDispatch)
-                Text("点击后按下组合键录制，至少包含一个修饰键（⌃⌥⇧⌘）；Esc 取消。录制期间全局快捷键暂停。终端宿主（Ghostty / iTerm2 / Terminal / Warp / WezTerm）按 ↩ 只上屏不执行，防误触强制开启")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("粘贴") {
-                Toggle("粘贴后恢复原剪贴板", isOn: $model.general.restoreClipboard)
-                Stepper(value: $model.general.restoreDelayMs, in: 0...5000, step: 100) {
-                    Text("恢复延迟：\(model.general.restoreDelayMs) 毫秒")
-                }
-                .disabled(!model.general.restoreClipboard)
-            }
-            Section("模型") {
-                Picker("Anthropic 默认 effort", selection: $model.general.effort) {
-                    ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                }
-                Text("仅对 Anthropic 官方接口生效；单个服务可在「模型服务」页覆盖")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Section("网络") {
-                TextField("HTTP 代理", text: $model.general.proxy, prompt: Text("留空跟随系统代理，例如 http://127.0.0.1:7890"))
-            }
-            storageSection
-            clipArchiveSection
-            Section("终端命令扫描源") {
-                Toggle("~/.zshrc（自动跳过 export 密钥行）", isOn: $model.general.scanZshrc)
-                Toggle("~/scripts 与 ~/.local/bin 脚本目录", isOn: $model.general.scanScripts)
-                Toggle("Paste 收藏看板（隔离库 ~/.secrets，0600）", isOn: $model.general.scanPastePinboards)
-                Text("扫描结果与覆盖层可在「终端命令与看板」页查看和校准；保存后立即重扫")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            vocabularySection
-            scheduleSection
-        }
-        .formStyle(.grouped)
-    }
-
-    /// 通用与存储：纯文本配置目录可自选（UserDefaults 存偏好），SQLite 与敏感库固定位置。
-    private var storageSection: some View {
-        Section("存储位置") {
-            LabeledContent("配置目录") {
-                HStack(spacing: 8) {
-                    Text(Paths.isUsingCustomConfigDir
-                         ? VocabularyLocator.display(Paths.configDir)
-                         : "默认：~/.config/promptdock/")
-                        .foregroundStyle(Paths.isUsingCustomConfigDir ? .primary : .secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help(Paths.configDir.path)
-                    Button("选择目录…") { model.chooseConfigDirectory() }
-                    Button("恢复默认") { model.resetConfigDirectory() }
-                        .disabled(!Paths.isUsingCustomConfigDir)
-                    Button {
-                        NSWorkspace.shared.open(Paths.configDir)
-                    } label: { Image(systemName: "folder") }
-                    .help("在 Finder 中打开")
-                }
-            }
-            LabeledContent("使用统计") {
-                HStack(spacing: 8) {
-                    Text("usage.sqlite · history.sqlite").foregroundStyle(.secondary).lineLimit(1)
-                    Button {
-                        NSWorkspace.shared.open(Paths.usageDatabase.deletingLastPathComponent())
-                    } label: { Image(systemName: "folder") }
-                    .help("打开应用数据目录")
-                }
-            }
-            LabeledContent("敏感凭据库") {
-                Text("🔒 ~/.secrets/promptdock-pinboards.json · 权限 0600 · 本机独占，不进网盘与模型上下文")
-                    .foregroundStyle(.secondary).lineLimit(1)
-            }
-            Text("提示词 prompts.yaml 与命令库 commands.yaml 为纯文本，可纳入 git；切换目录时自动把旧目录文件拷贝到新目录，零丢数")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    /// 划词与剪藏的笔记归档目录（默认自动关联活跃 Obsidian 库的 剪藏/划词收集/）。
-    private var clipArchiveSection: some View {
-        let configured = !model.general.clipArchiveDir.trimmingCharacters(in: .whitespaces).isEmpty
-        let autoDir = ObsidianVaultLocator.locate().map { ClipNoteArchiver.defaultSubfolder(inVault: $0) }
-        return Section("笔记归档（划词剪藏）") {
-            LabeledContent("保存目录") {
-                HStack(spacing: 8) {
-                    if configured {
-                        Text(model.general.clipArchiveDir).lineLimit(1).truncationMode(.middle)
-                    } else if let autoDir {
-                        Text("自动：\(VocabularyLocator.display(autoDir))").foregroundStyle(.secondary)
-                            .lineLimit(1).truncationMode(.middle)
-                    } else {
-                        Text("未找到 Obsidian 库，请在「选择目录…」中指定").foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // 1. 全局快捷键与上屏安全
+                sectionHeader("全局快捷键与上屏安全")
+                SettingsWhiteCard {
+                    cardRow(
+                        title: "智能主面板（有选区走划词动作 · 无选区搜命令/提示词）",
+                        subtitle: "推荐设为 ⌥ Space；按下组合键直接录制，Esc 取消"
+                    ) {
+                        hotkeyControl(key: "prompt", text: $model.general.promptPanel)
                     }
-                    Button("选择目录…") { chooseClipArchiveDir() }
-                    Button("自动") { model.general.clipArchiveDir = "" }.disabled(!configured)
-                    if let target = configured ? URL(fileURLWithPath: (model.general.clipArchiveDir as NSString).expandingTildeInPath) : autoDir {
-                        Button {
-                            try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-                            NSWorkspace.shared.open(target)
-                        } label: { Image(systemName: "folder") }
-                        .help("在 Finder 中打开")
+                    cardDivider
+                    cardRow(
+                        title: "终端命令直达热键",
+                        subtitle: "无论当前是否有选区，0ms 直接打开终端命令检索面板"
+                    ) {
+                        hotkeyControl(key: "command", text: $model.general.commandPanel)
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "选中文字动作专用热键",
+                        subtitle: "强制进入划词动作列表；若无选区则进入手动输入模式"
+                    ) {
+                        hotkeyControl(key: "action", text: $model.general.actionPanel)
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "终端宿主防误触保护（Ghostty / iTerm2 / Terminal / Warp / WezTerm）",
+                        subtitle: "按 ↩ 强制剥离末尾换行符只粘贴到命令行缓冲区，绝不自动回车执行"
+                    ) {
+                        HStack(spacing: 8) {
+                            Toggle("⌥Space 智能分流", isOn: $model.general.smartDispatch)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 12))
+                            SettingsPillBadge(text: "已强制开启", tone: .ok)
+                        }
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "剪贴板无痕恢复与网络代理",
+                        subtitle: "上屏后延迟恢复原剪贴板内容；localhost / 127.0.0.1 请求始终强制免代理直连"
+                    ) {
+                        HStack(spacing: 10) {
+                            Toggle("恢复剪贴板 (\(model.general.restoreDelayMs)ms)", isOn: $model.general.restoreClipboard)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 12))
+                            TextField("HTTP 代理（可选，如 http://127.0.0.1:7890）", text: $model.general.proxy)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .frame(width: 240)
+                        }
                     }
                 }
+
+                // 2. 四层本机数据存储位置
+                sectionHeader("本机数据存储位置（纯文本配置可自选目录 · 密码强制隔离）")
+                SettingsWhiteCard {
+                    let _ = model.customConfigDirTick
+                    let cfgDir = Paths.configDir
+                    cardRow(
+                        title: "配置与自定义命令目录（prompts.yaml + commands.yaml）",
+                        subtitle: "当前目录：\(VocabularyLocator.display(cfgDir))\(Paths.isUsingCustomConfigDir ? "（自定义同步目录）" : "（默认目录，可指到 ~/Docs 纳入自动快照）")"
+                    ) {
+                        HStack(spacing: 6) {
+                            GlassActionButton(title: "选择目录…") { chooseCustomConfigDir() }
+                            if Paths.isUsingCustomConfigDir {
+                                GlassActionButton(title: "恢复默认") { resetCustomConfigDir() }
+                            }
+                            GlassActionButton(title: "📁") {
+                                try? FileManager.default.createDirectory(at: cfgDir, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(cfgDir)
+                            }
+                        }
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "敏感凭据安全隔离库（Paste 服务器密码 / Token）",
+                        subtitle: "固定锁死：~/.secrets/promptdock-pinboards.json（权限 0600，不随配置目录外发、严禁进外部 LLM）"
+                    ) {
+                        SettingsPillBadge(text: "🔒 0600 本机独占", tone: .danger)
+                    }
+                    cardDivider
+                    let supportDir = Paths.usageDatabase.deletingLastPathComponent()
+                    cardRow(
+                        title: "频次排序与历史台账数据库（SQLite）",
+                        subtitle: "~/Library/Application Support/PromptDock/usage.sqlite & history.sqlite"
+                    ) {
+                        HStack(spacing: 8) {
+                            Toggle("记录调用历史台账", isOn: $model.general.keepHistory)
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 12))
+                            GlassActionButton(title: "📁 打开目录") {
+                                try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(supportDir)
+                            }
+                        }
+                    }
+                }
+
+                // 3. 收藏笔记归档路由与日程设置
+                sectionHeader("收藏笔记归档路由（自动关联活跃 Obsidian 笔记库）与日程偏好")
+                SettingsWhiteCard {
+                    let configuredClip = !model.general.clipArchiveDir.trimmingCharacters(in: .whitespaces).isEmpty
+                    let autoVaultDir = ObsidianVaultLocator.locate().map { ClipNoteArchiver.defaultSubfolder(inVault: $0) }
+                    let effectiveClipDir = configuredClip
+                        ? URL(fileURLWithPath: (model.general.clipArchiveDir as NSString).expandingTildeInPath)
+                        : autoVaultDir
+
+                    cardRow(
+                        title: "笔记归档目标文件夹（结果页点「📑 存入 Obsidian 笔记」写入此处）",
+                        subtitle: configuredClip
+                            ? "手动指定目录：\(model.general.clipArchiveDir)"
+                            : (autoVaultDir.map { "已通过 obsidian.json 自动关联活跃库：\(VocabularyLocator.display($0))" } ?? "未探测到 Obsidian 库，请点右侧按钮指定文件夹")
+                    ) {
+                        HStack(spacing: 6) {
+                            GlassActionButton(title: "选择其它目录…") { chooseClipArchiveDir() }
+                            if configuredClip {
+                                GlassActionButton(title: "恢复自动") { model.general.clipArchiveDir = "" }
+                            }
+                            if let target = effectiveClipDir {
+                                GlassActionButton(title: "📁") {
+                                    try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                                    NSWorkspace.shared.open(target)
+                                }
+                            }
+                        }
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "Markdown 笔记拆分与组织方式",
+                        subtitle: "包含归档时间、来源宿主应用、选中原文与 AI 处理结果"
+                    ) {
+                        Picker("", selection: $model.general.clipArchiveSplit) {
+                            Text("按主题智能归档（同月同主题追加）").tag(ClipArchiveSplit.topic)
+                            Text("按月份拆分（YYYY-MM.md）").tag(ClipArchiveSplit.month)
+                            Text("按日期拆分（YYYY-MM-DD.md）").tag(ClipArchiveSplit.day)
+                            Text("单条独立新建 Markdown 文件").tag(ClipArchiveSplit.single)
+                        }
+                        .labelsHidden()
+                        .frame(width: 245)
+                    }
+                    cardDivider
+                    let configuredVocab = !model.general.vocabularyDir.trimmingCharacters(in: .whitespaces).isEmpty
+                    let vocabDir: URL = {
+                        var vs = VocabularySettings()
+                        vs.dir = configuredVocab ? model.general.vocabularyDir : nil
+                        vs.split = model.general.vocabularySplit
+                        return VocabularyLocator.directory(for: vs)
+                    }()
+                    cardRow(
+                        title: "英语生词本归档目录与默认日程时长",
+                        subtitle: "生词本：\(VocabularyLocator.display(vocabDir)) · 日程默认时长 \(model.general.scheduleDuration) 分钟"
+                    ) {
+                        HStack(spacing: 6) {
+                            GlassActionButton(title: "生词本目录…") { chooseVocabularyDir() }
+                            Stepper("", value: $model.general.scheduleDuration, in: 5...240, step: 5)
+                                .labelsHidden()
+                        }
+                    }
+                }
             }
-            Picker("文件拆分", selection: $model.general.clipArchiveSplit) {
-                Text("按主题智能归档").tag(ClipArchiveSplit.topic)
-                Text("按月（YYYY-MM.md）").tag(ClipArchiveSplit.month)
-                Text("按日（YYYY-MM-DD.md）").tag(ClipArchiveSplit.day)
-                Text("单条独立文件").tag(ClipArchiveSplit.single)
+            .padding(20)
+        }
+    }
+
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12.5, weight: .semibold))
+            .foregroundStyle(Color.black.opacity(0.62))
+            .padding(.leading, 4)
+    }
+
+    private var cardDivider: some View {
+        Rectangle().fill(GlassTheme.divider).frame(height: 1)
+    }
+
+    private func cardRow<Trailing: View>(title: String, subtitle: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(GlassTheme.ink)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(2)
             }
-            Text("动作结果页「📑 存入笔记」把原文与结果写入该目录；自动 = 活跃 Obsidian 库的「剪藏/划词收集/」")
-                .font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 10)
+            trailing()
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func hotkeyControl(key: String, text: Binding<String>) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            HotkeyRecorder(
+                text: text,
+                onRecordingChange: { model.onHotkeyRecording?($0) },
+                onHint: { model.hotkeyHint[key] = $0 }
+            )
+            .frame(width: 170, height: 24)
+            if let hint = model.hotkeyHint[key] {
+                Text(hint).font(.system(size: 10.5)).foregroundStyle(.red)
+            }
+        }
+    }
+
+    private func chooseCustomConfigDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "选择配置目录"
+        panel.message = "选择存放 prompts.yaml 与 commands.yaml 的纯文本目录（原文件若目标不存在会自动拷贝）"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try Paths.updateCustomConfigDirectory(url)
+            model.customConfigDirTick += 1
+            model.onConfigDirChanged?()
+            model.message = "✓ 配置目录已切换至 \(VocabularyLocator.display(url))"
+            model.isError = false
+        } catch {
+            model.message = "切换目录失败：\(error.localizedDescription)"
+            model.isError = true
+        }
+    }
+
+    private func resetCustomConfigDir() {
+        do {
+            try Paths.updateCustomConfigDirectory(nil)
+            model.customConfigDirTick += 1
+            model.onConfigDirChanged?()
+            model.message = "✓ 已恢复默认配置目录 ~/.config/promptdock"
+            model.isError = false
+        } catch {
+            model.message = "恢复默认目录失败：\(error.localizedDescription)"
+            model.isError = true
         }
     }
 
@@ -648,62 +893,9 @@ private struct GeneralTab: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "选择"
-        panel.message = "选择划词剪藏的笔记归档目录"
+        panel.message = "选择划词剪藏的 Markdown 笔记归档目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.general.clipArchiveDir = VocabularyLocator.display(url)
-    }
-
-    /// 日程（spec 9.9）：output: schedule 动作写入的默认日历、清单、时长与提醒。
-    private var scheduleSection: some View {
-        Section("日程") {
-            TextField("默认日历", text: $model.general.scheduleCalendar, prompt: Text("留空用系统默认日历"))
-            TextField("默认提醒事项清单", text: $model.general.scheduleReminderList, prompt: Text("留空用系统默认清单"))
-            Stepper(value: $model.general.scheduleDuration, in: 5...1440, step: 5) {
-                Text("默认时长：\(model.general.scheduleDuration) 分钟")
-            }
-            Picker("日程提醒", selection: $model.general.scheduleAlert) {
-                Text("不提醒").tag(ScheduleSettings.noAlert)
-                Text("准时").tag(0)
-                ForEach([5, 10, 15, 30, 60], id: \.self) { Text("提前 \($0) 分钟").tag($0) }
-                if ![ScheduleSettings.noAlert, 0, 5, 10, 15, 30, 60].contains(model.general.scheduleAlert) {
-                    Text("提前 \(model.general.scheduleAlert) 分钟").tag(model.general.scheduleAlert)
-                }
-            }
-            Text("给动作设置「结果：日程 / 待办」后，⌥⇧Space 选中文字或直接输入，模型解析后在确认卡上按 ↩ 写入系统日历或提醒事项。日历名需与「日历」应用里的名字一致，找不到时用系统默认")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    /// 词汇收藏（spec 9.8）：保存位置（选择 / 自动 / 在 Finder 中显示）+ 文件拆分。
-    private var vocabularySection: some View {
-        let configured = !model.general.vocabularyDir.trimmingCharacters(in: .whitespaces).isEmpty
-        var current = VocabularySettings()
-        current.dir = configured ? model.general.vocabularyDir : nil
-        let dir = VocabularyLocator.directory(for: current)
-        return Section("词汇收藏") {
-            LabeledContent("保存位置") {
-                HStack(spacing: 8) {
-                    Text(configured ? VocabularyLocator.display(dir) : "自动：\(VocabularyLocator.display(dir))")
-                        .foregroundStyle(configured ? .primary : .secondary)
-                        .lineLimit(1).truncationMode(.middle)
-                        .help(dir.path)
-                    Button("选择…") { chooseVocabularyDir() }
-                    Button("自动") { model.general.vocabularyDir = "" }.disabled(!configured)
-                    Button {
-                        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                        NSWorkspace.shared.open(dir)
-                    } label: { Image(systemName: "folder") }
-                    .help("在 Finder 中显示")
-                }
-            }
-            Picker("文件拆分", selection: $model.general.vocabularySplit) {
-                Text("不拆分").tag(VocabularySplit.none)
-                Text("按月").tag(VocabularySplit.month)
-                Text("按天").tag(VocabularySplit.day)
-            }
-            Text("⭐ 收藏的词条以 Markdown 写入该目录。自动：优先 Obsidian 当前仓库下的「词汇表」，没有则用 ~/Documents/PromptDock/词汇表")
-                .font(.caption).foregroundStyle(.secondary)
-        }
     }
 
     private func chooseVocabularyDir() {
@@ -711,72 +903,125 @@ private struct GeneralTab: View {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
         panel.prompt = "选择"
-        panel.message = "选择词汇表保存目录"
+        panel.message = "选择英语词汇表保存目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.general.vocabularyDir = VocabularyLocator.display(url)   // 家目录内存 ~ 形式，换机器/用户名也能用
-    }
-
-    @ViewBuilder
-    private func hotkeyRow(_ title: String, key: String, text: Binding<String>) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            HotkeyRecorder(
-                text: text,
-                onRecordingChange: { model.onHotkeyRecording?($0) },
-                onHint: { model.hotkeyHint[key] = $0 }
-            )
-            .frame(width: 180, height: 24)
-        }
-        if let hint = model.hotkeyHint[key] {
-            Text(hint).font(.caption).foregroundStyle(.red)
-        }
+        model.general.vocabularyDir = VocabularyLocator.display(url)
     }
 }
+
+// MARK: - Tab 2: 🔌 模型服务（左 #eef0f4 列表 + 右 #ffffff 详情，支持 localhost 与 GLM 一键模板）
 
 private struct ProvidersTab: View {
     @Bindable var model: SettingsModel
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                List(selection: $model.selection) {
-                    ForEach(model.rows) { row in
-                        HStack {
-                            Text(row.form.name.isEmpty ? "（未命名）" : row.form.name)
-                            Spacer()
-                            if row.form.name == model.defaultProvider {
-                                Text("默认").font(.caption).foregroundStyle(.secondary)
-                            }
+            // 左栏：已配置模型通道列表
+            VStack(alignment: .leading, spacing: 0) {
+                Text("已配置的模型通道（点击切换）")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+
+                ScrollView {
+                    VStack(spacing: 4) {
+                        ForEach(model.rows) { row in
+                            providerSidebarItem(row)
                         }
-                        .tag(row.id)
                     }
+                    .padding(.horizontal, 8)
                 }
-                HStack(spacing: 4) {
-                    Button { model.addProvider() } label: { Image(systemName: "plus") }
-                    Button { model.removeSelected() } label: { Image(systemName: "minus") }
-                        .disabled(model.selection == nil)
+
+                Rectangle().fill(GlassTheme.divider).frame(height: 1)
+                HStack(spacing: 6) {
+                    GlassActionButton(title: "＋ 新增通道") {
+                        model.addProvider()
+                    }
+                    if model.selection != nil && model.rows.count > 1 {
+                        GlassActionButton(title: "删除", danger: true) {
+                            model.removeSelected()
+                        }
+                    }
                     Spacer()
                 }
-                .buttonStyle(.borderless)
-                .padding(6)
+                .padding(10)
             }
-            .frame(width: 170)
+            .frame(width: 270)
+            .background(GlassTheme.sidebarBg)
 
-            Divider()
+            Rectangle().fill(GlassTheme.divider).frame(width: 1)
 
+            // 右栏：纯白详情编辑区
             if let i = model.selectedIndex {
-                ProviderDetail(model: model, index: i)
+                ProviderDetailPane(model: model, index: i)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white)
             } else {
-                Text("点击 + 添加模型服务").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("点击左下角「＋ 新增通道」添加模型服务")
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white)
             }
         }
     }
+
+    private func providerDotColor(_ form: ProviderForm) -> Color {
+        let u = form.baseURL.lowercased()
+        if u.contains("localhost") || u.contains("127.0.0.1") {
+            return Color(red: 0.149, green: 0.502, blue: 0.922)
+        }
+        if form.protocolType == .anthropic {
+            return Color(red: 0.851, green: 0.467, blue: 0.024)
+        }
+        return GlassTheme.emerald
+    }
+
+    private func providerSidebarItem(_ row: ProviderRow) -> some View {
+        let selected = model.selection == row.id
+        let isDefault = row.form.name == model.defaultProvider && !row.form.name.isEmpty
+        let isCmdProv = row.form.name == model.general.commandProvider && !row.form.name.isEmpty
+        return Button {
+            model.selection = row.id
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle().fill(providerDotColor(row.form)).frame(width: 7.5, height: 7.5)
+                    Text(row.form.name.isEmpty ? "（新通道）" : row.form.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(GlassTheme.ink)
+                        .lineLimit(1)
+                    Spacer()
+                    if isDefault {
+                        SettingsPillBadge(text: "默认", tone: .ok)
+                    } else if isCmdProv {
+                        SettingsPillBadge(text: "⌘K命令", tone: .neutral)
+                    }
+                }
+                Text("\(row.form.model.isEmpty ? "未填模型" : row.form.model) · \(row.form.protocolType.rawValue)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.white : Color.clear)
+                    .shadow(color: selected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
 }
 
-private struct ProviderDetail: View {
+private struct ProviderDetailPane: View {
     @Bindable var model: SettingsModel
     let index: Int
 
@@ -784,140 +1029,616 @@ private struct ProviderDetail: View {
 
     var body: some View {
         let row = model.rows[index]
-        Form {
-            Section("快速套用模板") {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(ProviderPreset.builtIn) { preset in
-                            Button(preset.label) { model.applyPreset(preset) }
-                                .buttonStyle(.bordered)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .help("\(preset.baseURL) · \(preset.model)")
+        let hasKey = model.keyStatus[row.form.name] ?? false
+        let isLocal = LLMClient.isLoopback(URL(string: row.form.baseURL))
+
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 顶部标题与操作栏
+                HStack(alignment: .center) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(row.form.name.isEmpty ? "新建模型服务通道" : "通道：\(row.form.name)")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(GlassTheme.ink)
+                        Text(isLocal
+                             ? "本机回环直连通道：自动绕过系统代理直连，无需填写 API Key"
+                             : "云端模型通道：API Key 加密保存在 macOS 系统钥匙串（Keychain）")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(GlassTheme.inkSub)
+                    }
+                    Spacer()
+                    HStack(spacing: 8) {
+                        GlassActionButton(title: model.isPinging ? "测试中…" : "⚡ 测试连通性") {
+                            model.pingSelectedProvider()
+                        }
+                        .disabled(model.isPinging)
+
+                        GlassActionButton(
+                            title: model.defaultProvider == row.form.name ? "✓ 当前全局默认" : "设为全局默认",
+                            primary: model.defaultProvider != row.form.name
+                        ) {
+                            if !row.form.name.isEmpty {
+                                model.defaultProvider = row.form.name
+                            }
                         }
                     }
                 }
-            }
-            Section("服务") {
-                if row.isNew {
-                    TextField("名称", text: form.name, prompt: Text("字母、数字、- 和 _"))
-                } else {
-                    LabeledContent("名称", value: row.form.name)
-                }
-                Picker("协议", selection: form.protocolType) {
-                    Text("OpenAI 兼容").tag(LLMProtocol.openai)
-                    Text("Anthropic").tag(LLMProtocol.anthropic)
-                }
-                .pickerStyle(.segmented)
-                TextField("地址", text: form.baseURL, prompt: Text(row.form.protocolType == .anthropic
-                    ? "https://api.anthropic.com（不带 /v1）" : "https://api.deepseek.com 或 http://localhost:11434/v1"))
-                TextField("模型", text: form.model)
-                Toggle("设为默认服务", isOn: Binding(
-                    get: { model.defaultProvider == row.form.name },
-                    set: { if $0 { model.defaultProvider = row.form.name } }
-                ))
-                Picker("⌘K 命令生成/解释", selection: $model.general.commandProvider) {
-                    Text("跟随默认服务").tag("")
-                    ForEach(model.providerNames, id: \.self) { Text($0).tag($0) }
-                    if !model.general.commandProvider.isEmpty,
-                       !model.providerNames.contains(model.general.commandProvider) {
-                        Text("\(model.general.commandProvider)（不存在）").tag(model.general.commandProvider)
+
+                // 快速套用预设模板芯片条
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("快速套用模板（一键填入 Base URL、协议与推荐极速参数）：")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(GlassTheme.inkSub)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(ProviderPreset.builtIn) { preset in
+                                Button {
+                                    model.applyPreset(preset)
+                                } label: {
+                                    Text(preset.label)
+                                        .font(.system(size: 11.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(GlassTheme.emeraldDark)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 4.5)
+                                        .background(GlassTheme.emerald.opacity(0.10), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(GlassTheme.emerald.opacity(0.28), lineWidth: 0.8))
+                                }
+                                .buttonStyle(.plain)
+                                .help("\(preset.baseURL) · \(preset.model)")
+                            }
+                        }
                     }
                 }
-                HStack {
-                    Button("⚡ 测试连通性") { model.pingSelectedProvider() }
-                        .disabled(model.isPinging)
-                    if model.isPinging { ProgressView().controlSize(.small) }
-                    if let status = model.pingStatus {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(model.pingIsError ? Color.red : Color.green)
-                            .lineLimit(2).textSelection(.enabled)
+                .padding(10)
+                .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+                // 双列网格：通道代号 + 接口协议 + 模型名称
+                HStack(spacing: 12) {
+                    fieldBox("服务代号（ID）") {
+                        if row.isNew {
+                            TextField("如 glm-air / local-ollama", text: form.name)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12.5, design: .monospaced))
+                        } else {
+                            Text(row.form.name)
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                    fieldBox("接口协议（Protocol）") {
+                        Picker("", selection: form.protocolType) {
+                            Text("OpenAI (/chat/completions)").tag(LLMProtocol.openai)
+                            Text("Anthropic (/v1/messages)").tag(LLMProtocol.anthropic)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
                     }
                 }
-            }
-            Section("API Key") {
-                let hasKey = model.keyStatus[row.form.name] ?? false
-                LabeledContent("状态", value: hasKey ? "已设置（保存在系统钥匙串）"
-                    : (row.form.protocolType == .openai ? "未设置（本地服务可不填）" : "未设置"))
-                HStack {
-                    SecureField("API Key", text: $model.keyInput, prompt: Text("粘贴新的 Key"))
-                    Button("保存 Key") { model.saveKey() }
+
+                HStack(spacing: 12) {
+                    fieldBox("模型名称（Model ID）") {
+                        TextField("如 glm-4.5-air / qwen2.5-coder:14b", text: form.model)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5, design: .monospaced))
+                    }
+                    fieldBox("⌘K 命令生成/解释专用路由") {
+                        Picker("", selection: $model.general.commandProvider) {
+                            Text("跟随全局默认服务 (\(model.defaultProvider))").tag("")
+                            ForEach(model.providerNames, id: \.self) { name in
+                                Text("指定使用：\(name)").tag(name)
+                            }
+                        }
+                        .labelsHidden()
+                    }
+                }
+
+                fieldBox("接口地址 Base URL（支持 http://localhost:11434/v1 与 http://127.0.0.1:4000/v1 免代理直连）") {
+                    TextField("https://open.bigmodel.cn/api/paas/v4 或 http://localhost:11434/v1", text: form.baseURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5, design: .monospaced))
+                }
+
+                fieldBox("API Key（存入 macOS Keychain，状态：\(hasKey ? "✓ 已存入钥匙串" : (isLocal ? "本机免 Key" : "未设置"))）") {
+                    HStack(spacing: 8) {
+                        SecureField(hasKey ? "••••••••••••••••（粘贴新 Key 可覆盖）" : "在此粘贴 sk-... 保存至系统钥匙串", text: $model.keyInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5, design: .monospaced))
+                        GlassActionButton(title: "保存 Key", primary: true) {
+                            model.saveKey()
+                        }
                         .disabled(model.keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("清除") { model.clearKey() }.disabled(!hasKey)
+                        if hasKey {
+                            GlassActionButton(title: "清除 Key", danger: true) {
+                                model.clearKey()
+                            }
+                        }
+                    }
+                }
+
+                fieldBox("附加请求参数 extra_body（如智谱 GLM 填 {\"thinking\": {\"type\": \"disabled\"}} 实现 200ms 秒回）") {
+                    TextEditor(text: form.extraBody)
+                        .font(.system(size: 12, design: .monospaced))
+                        .frame(height: 64)
+                        .padding(4)
+                        .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                }
+
+                // 连通性测试反馈横幅
+                HStack(spacing: 8) {
+                    if model.isPinging {
+                        ProgressView().controlSize(.small)
+                        Text("正在向 \(row.form.baseURL) 发起真实流式探活…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(GlassTheme.inkSub)
+                    } else if let status = model.pingStatus {
+                        Image(systemName: model.pingIsError ? "xmark.octagon.fill" : "bolt.horizontal.circle.fill")
+                            .foregroundStyle(model.pingIsError ? Color.red : GlassTheme.emerald)
+                        Text(status)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(model.pingIsError ? Color.red : GlassTheme.emeraldDark)
+                            .lineLimit(2)
+                    } else {
+                        Image(systemName: "checkmark.seal.fill")
+                            .foregroundStyle(GlassTheme.emerald)
+                        Text("点右上角「⚡ 测试连通性」可现场验证流式首包延迟与代理绕行状态（保存全局配置后正式落盘）。")
+                            .font(.system(size: 12))
+                            .foregroundStyle(GlassTheme.inkSub)
+                    }
+                    Spacer()
+                }
+                .padding(11)
+                .background(
+                    (model.pingIsError ? Color.red : GlassTheme.emerald).opacity(0.09),
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
+                )
+            }
+            .padding(20)
+        }
+        .onChange(of: model.selection) {
+            model.keyInput = ""
+            model.pingStatus = nil
+        }
+    }
+
+    private func fieldBox<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.black.opacity(0.62))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Tab 3: ⌨️ 终端命令与看板（扫描源顶栏 + 左灰列表 + 右白编辑区）
+
+private struct CommandsTab: View {
+    @Bindable var model: SettingsModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Paste Schema 版本变更或权限异常告警条（严禁静默读空）
+            if let status = model.pasteSyncStatus, let err = status.error, !err.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: status.schemaMismatch ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(status.schemaMismatch ? .red : .orange)
+                    Text(err)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(status.schemaMismatch ? .red : GlassTheme.ink)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background((status.schemaMismatch ? Color.red : Color.orange).opacity(0.12))
+            }
+
+            // 顶部自动扫描源开关条（1:1 复刻 HTML 原型 .mac-src-bar，单行不折行）
+            HStack(spacing: 12) {
+                Text("自动扫描源：")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(GlassTheme.ink)
+                    .fixedSize(horizontal: true, vertical: false)
+                Toggle("~/.zshrc（跳过密钥）", isOn: $model.general.scanZshrc)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: true, vertical: false)
+                Toggle("~/scripts & ~/.local/bin", isOn: $model.general.scanScripts)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: true, vertical: false)
+                Toggle("Paste 收藏看板", isOn: $model.general.scanPastePinboards)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Spacer()
+
+                let visibleCount = model.commandRows.filter { !$0.hidden }.count
+                GlassActionButton(title: "↻ 立即重扫 (\(visibleCount)条)") {
+                    model.rescanAndSyncCommands()
+                }
+                GlassActionButton(title: "＋ 新增自定义命令", primary: true) {
+                    model.addCustomCommand()
                 }
             }
-            Section("高级（可选）") {
-                TextField("max_tokens", text: form.maxTokens, prompt: Text("留空使用默认值"))
-                Picker("effort", selection: form.effort) {
-                    Text("跟随通用设置").tag("")
-                    ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .background(Color.white.opacity(0.85))
+
+            Rectangle().fill(GlassTheme.divider).frame(height: 1)
+
+            HStack(spacing: 0) {
+                // 左栏：搜索框 + 分类过滤芯片 + 命令列表
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("搜标题 / 命令 / 口语词 / IP…", text: $model.commandQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .padding(.horizontal, 10)
+                        .padding(.top, 10)
+
+                    let stats = model.commandSourceStats
+                    let credCount = model.commandRows.filter { (!$0.hidden || model.commandShowHidden) && ($0.sensitive || $0.category == PromptGroups.credentialsGroupName) }.count
+                    let hiddenCount = model.commandRows.filter(\.hidden).count
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            filterChip("all", label: "全部 \(model.filteredCommands.count)")
+                            filterChip("cred", label: "🔐 凭据 \(credCount)")
+                            filterChip("shell", label: "Shell \(stats.zshrcAndScript)")
+                            filterChip("custom", label: "自定义 \(stats.customAndAI)")
+                            Button {
+                                model.commandShowHidden.toggle()
+                            } label: {
+                                Text("👁 含隐藏 \(hiddenCount)")
+                                    .font(.system(size: 11, weight: model.commandShowHidden ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .foregroundStyle(model.commandShowHidden ? GlassTheme.emeraldDark : GlassTheme.inkSub)
+                                    .padding(.horizontal, 8).padding(.vertical, 3.5)
+                                    .background(model.commandShowHidden ? GlassTheme.emerald.opacity(0.15) : Color.black.opacity(0.05), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                    }
+
+                    ScrollView {
+                        VStack(spacing: 3) {
+                            ForEach(model.filteredCommands) { cmd in
+                                commandSidebarRow(cmd)
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 10)
+                    }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("附加请求参数（JSON 对象，合并进请求体）")
-                    TextEditor(text: form.extraBody)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 70)
-                    Text("例如 DeepSeek 关闭思考 {\"thinking\": {\"type\": \"disabled\"}}；Ollama 关闭思考 {\"reasoning_effort\": \"none\"}")
-                        .font(.caption).foregroundStyle(.secondary)
+                .frame(width: 295)
+                .background(GlassTheme.sidebarBg)
+
+                Rectangle().fill(GlassTheme.divider).frame(width: 1)
+
+                // 右栏：命令详情编辑区
+                if model.selectedCommandIndex != nil {
+                    CommandDetailPane(model: model)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.white)
+                } else {
+                    Text("在左侧选择一条命令查看或点右上角「＋ 新增自定义命令」")
+                        .foregroundStyle(GlassTheme.inkSub)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.white)
                 }
             }
         }
-        .formStyle(.grouped)
-        .onChange(of: model.selection) { model.keyInput = "" }
+    }
+
+    private func filterChip(_ key: String, label: String) -> some View {
+        let active = model.commandSourceFilter == key
+        return Button {
+            model.commandSourceFilter = key
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(active ? GlassTheme.emeraldDark : GlassTheme.inkSub)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(active ? GlassTheme.emerald.opacity(0.15) : Color.black.opacity(0.05), in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func commandSidebarRow(_ cmd: CommandItem) -> some View {
+        let selected = model.commandSelection == cmd.id
+        return Button {
+            model.selectCommand(cmd.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle().fill(GlassTheme.dotColor(for: cmd.category)).frame(width: 7, height: 7)
+                    Text(cmd.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(cmd.hidden ? GlassTheme.inkSub : GlassTheme.ink)
+                        .lineLimit(1)
+                    Spacer()
+                    if cmd.hidden {
+                        Image(systemName: "eye.slash").font(.system(size: 10.5)).foregroundStyle(GlassTheme.inkSub)
+                    }
+                }
+                Text(cmd.sensitive ? "🔒 敏感凭据 · \(cmd.sourceLabel)"
+                     : "\(cmd.cmd.replacingOccurrences(of: "\n", with: " ").prefix(42)) · \(cmd.sourceLabel)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.white : Color.clear)
+                    .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
+
+private struct CommandDetailPane: View {
+    @Bindable var model: SettingsModel
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    if model.cmdSensitive {
+                        SettingsPillBadge(text: "🛡️ 敏感凭据（0600 私有库 · 硬拦截禁止发往外部大模型）", tone: .danger)
+                    } else if model.cmdIsDeletable {
+                        SettingsPillBadge(text: "来源：\(model.cmdSourceLabel)（存于 commands.yaml）", tone: .ok)
+                    } else {
+                        SettingsPillBadge(text: "来源：\(model.cmdSourceLabel)（自动扫描项 · 修改仅写覆盖层不碰原文件）", tone: .neutral)
+                    }
+                    Spacer()
+                    Toggle("👁 在面板中隐藏", isOn: $model.cmdHidden)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12))
+                }
+
+                HStack(spacing: 12) {
+                    cmdField("中文主标题（面板左栏显示）") {
+                        TextField("如：关闭双网分流（切回居家单网）", text: $model.cmdTitle)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5))
+                    }
+                    cmdField("所属彩色分类") {
+                        TextField("如：网络守护 / 服务器与凭据 / AI终端", text: $model.cmdCategory)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5))
+                    }
+                }
+
+                cmdField(model.cmdSensitive ? "凭据内容（默认遮罩保护）" : "命令内容 / 模板（支持 <param> 与 {{param}} 原地填空槽）") {
+                    if model.cmdSensitive {
+                        HStack(spacing: 8) {
+                            if model.cmdRevealSensitive {
+                                TextField("凭据明文", text: $model.cmdText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                            } else {
+                                SecureField("凭据已遮罩", text: $model.cmdText)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                            }
+                            GlassActionButton(title: model.cmdRevealSensitive ? "🙈 隐藏明文" : "👁 显示明文") {
+                                model.cmdRevealSensitive.toggle()
+                            }
+                            GlassActionButton(title: "📋 复制") {
+                                PasteService.copy(model.cmdText)
+                                model.message = "✓ 已复制凭据到剪贴板"
+                                model.isError = false
+                            }
+                        }
+                    } else {
+                        TextField("如：ssh root@192.0.2.<node> 或 lsof -nP -iTCP:<port>", text: $model.cmdText, axis: .vertical)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .lineLimit(2...4)
+                    }
+                }
+
+                cmdField("口语化搜索同义词（空格分隔，支持全拼/首字母检索；AI 生命令复用后自动追加）") {
+                    TextField("如：双网 分流 关闭 单网 拔网线 dualnet", text: $model.cmdKeywords)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                }
+
+                cmdField("用途说明（面板右栏主文）") {
+                    TextField("简要说明命令用途或适用场景", text: $model.cmdDesc, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .lineLimit(1...3)
+                }
+
+                cmdField("关联服务器注释（# 开头，右栏自动从中提取 IP / 端口 / 域名 / SSH 生成速拷胶囊）") {
+                    TextField("# 主机 IP、端口或账号角色说明", text: $model.cmdComment, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .lineLimit(2...4)
+                }
+
+                if !model.quickTokenPreview.isEmpty {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("自动提取的关联速拷胶囊（点击即可复制验证）：")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(GlassTheme.inkSub)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(model.quickTokenPreview, id: \.self) { tok in
+                                    Button {
+                                        PasteService.copy(tok.value)
+                                        model.message = "⧉ 已复制：\(tok.value)"
+                                        model.isError = false
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text("⧉").foregroundStyle(GlassTheme.emeraldDark)
+                                            Text(tok.label).font(.system(size: 11.5, design: .monospaced))
+                                        }
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .padding(.horizontal, 9).padding(.vertical, 4)
+                                        .background(GlassTheme.emerald.opacity(0.10), in: Capsule())
+                                        .overlay(Capsule().strokeBorder(GlassTheme.emerald.opacity(0.30), lineWidth: 0.8))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HStack {
+                    Text(model.cmdIsDeletable
+                         ? "自定义与 AI 沉淀命令可直接编辑或物理删除（立即写回 commands.yaml）"
+                         : "自动扫描项修改后以覆盖层写入 commands.yaml，绝不改动原脚本或 Paste 数据库")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(GlassTheme.inkSub)
+                    Spacer()
+                    if model.cmdIsDeletable {
+                        GlassActionButton(title: "🗑️ 删除命令", danger: true) {
+                            model.deleteSelectedCommand()
+                        }
+                    }
+                    GlassActionButton(title: "保存此条命令修改", primary: true) {
+                        model.saveCommandEdit()
+                    }
+                }
+                .padding(.top, 4)
+            }
+            .padding(20)
+        }
+    }
+
+    private func cmdField<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.black.opacity(0.62))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Tab 4: ✦ 提示词与动作（左灰列表 + 右白编辑器）
 
 private struct PromptsTab: View {
     @Bindable var model: SettingsModel
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                TextField("搜索", text: $model.promptQuery, prompt: Text("搜索标题、id、关键词"))
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("搜索提示词或划词动作…", text: $model.promptQuery)
                     .textFieldStyle(.roundedBorder)
-                    .padding(6)
-                List(selection: $model.promptSelection) {
-                    ForEach(model.filteredPrompts) { row in
-                        HStack {
-                            Text(row.form.title.isEmpty ? "（无标题）" : row.form.title).lineLimit(1)
-                            Spacer()
-                            if row.form.type != .snippet {
-                                Text(row.form.type == .action ? "动作" : "脚本")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
+                    .font(.system(size: 12.5))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+
+                ScrollView {
+                    VStack(spacing: 3) {
+                        ForEach(model.filteredPrompts) { row in
+                            promptSidebarRow(row)
                         }
-                        .tag(row.id)
+                    }
+                    .padding(.horizontal, 8)
+                }
+
+                Rectangle().fill(GlassTheme.divider).frame(height: 1)
+                HStack(spacing: 6) {
+                    GlassActionButton(title: "＋ 提示词") {
+                        model.addPrompt(type: .snippet)
+                    }
+                    GlassActionButton(title: "＋ 划词动作", primary: true) {
+                        model.addPrompt(type: .action)
+                    }
+                    if model.promptSelection != nil {
+                        GlassActionButton(title: "删除", danger: true) {
+                            model.removeSelectedPrompt()
+                        }
                     }
                 }
-                HStack(spacing: 4) {
-                    Menu {
-                        Button("提示词（粘贴）") { model.addPrompt(type: .snippet) }
-                        Button("动作（选中文字调用模型）") { model.addPrompt(type: .action) }
-                    } label: { Image(systemName: "plus") }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                    Button { model.removeSelectedPrompt() } label: { Image(systemName: "minus") }
-                        .buttonStyle(.borderless)
-                        .disabled(model.promptSelection == nil)
-                    Spacer()
-                    Text("\(model.prompts.count) 条").font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(6)
+                .padding(10)
             }
-            .frame(width: 220)
+            .frame(width: 280)
+            .background(GlassTheme.sidebarBg)
 
-            Divider()
+            Rectangle().fill(GlassTheme.divider).frame(width: 1)
 
             if let i = model.promptIndex {
-                PromptDetail(model: model, index: i)
+                PromptDetailPane(model: model, index: i)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white)
             } else {
-                Text("选择左侧条目，或点击 + 新增").foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                Text("选择左侧条目，或点左下角新增提示词 / 划词动作")
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white)
             }
         }
     }
+
+    private func promptSidebarRow(_ row: PromptRow) -> some View {
+        let selected = model.promptSelection == row.id
+        let isAction = row.form.type == .action
+        return Button {
+            model.promptSelection = row.id
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(isAction ? Color(red: 0.557, green: 0.306, blue: 0.776) : GlassTheme.emerald)
+                        .frame(width: 7, height: 7)
+                    Text(row.form.title.isEmpty ? "（未命名）" : row.form.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(GlassTheme.ink)
+                        .lineLimit(1)
+                    Spacer()
+                    SettingsPillBadge(text: isAction ? "⚡ 动作" : "✦ 片段", tone: isAction ? .neutral : .ok)
+                }
+                Text(row.form.id)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Color.white : Color.clear)
+                    .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
 }
 
-private struct PromptDetail: View {
+private struct PromptDetailPane: View {
     @Bindable var model: SettingsModel
     let index: Int
 
@@ -925,308 +1646,284 @@ private struct PromptDetail: View {
 
     var body: some View {
         let row = model.prompts[index]
-        Form {
-            Section {
-                TextField("标题", text: form.title)
-                if row.isNew {
-                    TextField("id", text: form.id, prompt: Text("唯一标识，保存后不可改"))
-                } else {
-                    LabeledContent("id", value: row.form.id)
-                }
-                if row.form.type == .script {
-                    LabeledContent("类型", value: "脚本（暂不支持在此编辑类型）")
-                } else {
-                    Picker("类型", selection: form.type) {
-                        Text("提示词（⌥Space 粘贴）").tag(PromptType.snippet)
-                        Text("动作（⌥⇧Space 处理选中文字）").tag(PromptType.action)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 13) {
+                HStack(spacing: 12) {
+                    pField("标题") {
+                        TextField("显示名称", text: form.title)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    pField("唯一标识 ID") {
+                        if row.isNew {
+                            TextField("英文、数字与连字符", text: form.id)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12.5, design: .monospaced))
+                        } else {
+                            Text(row.form.id)
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                    pField("类型") {
+                        Picker("", selection: form.type) {
+                            Text("✦ 提示词片段").tag(PromptType.snippet)
+                            Text("⚡ 划词动作").tag(PromptType.action)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
                     }
                 }
-                // 动作的服务 / 模型 / 结果紧跟类型：放在内容编辑框下面要滚动才看得到（2026-12-07 用户反馈找不到）
+
                 if row.form.type == .action {
-                    Picker("服务", selection: form.provider) {
-                        Text("默认服务（\(model.defaultProvider)）").tag("")
-                        ForEach(model.providerNames, id: \.self) { Text($0).tag($0) }
-                        if !row.form.provider.isEmpty, !model.providerNames.contains(row.form.provider) {
-                            Text("\(row.form.provider)（不存在）").tag(row.form.provider)
-                        }
-                    }
-                    TextField("模型", text: form.model, prompt: Text("留空使用该服务的默认模型"))
-                    Picker("结果", selection: form.output) {
-                        Text("默认（替换原文）").tag(OutputMode?.none)
-                        Text("替换原文").tag(OutputMode?.some(.replace))
-                        Text("复制到剪贴板").tag(OutputMode?.some(.copy))
-                        Text("只显示").tag(OutputMode?.some(.show))
-                        Text("日程 / 待办（确认后写入）").tag(OutputMode?.some(.schedule))
-                    }
-                }
-                TextField("关键词", text: form.keywords, prompt: Text("逗号分隔，用于快速搜索，如 fy, 翻译"))
-                TextField("标签", text: form.tags, prompt: Text("逗号分隔，可选"))
-                // 分组/分类（spec 9.5，2026-12-04）：右侧下拉选已有项，也可直接输入新名字
-                LabeledContent("分组") {
-                    HStack(spacing: 4) {
-                        TextField("分组", text: form.group, prompt: Text("留空归入「常用」，可直接输入新组名"))
+                    HStack(spacing: 12) {
+                        pField("模型服务通道") {
+                            Picker("", selection: form.provider) {
+                                Text("跟随全局默认 (\(model.defaultProvider))").tag("")
+                                ForEach(model.providerNames, id: \.self) { Text($0).tag($0) }
+                            }
                             .labelsHidden()
-                        Menu {
-                            Button("常用（不分组）") {
-                                form.wrappedValue.group = ""
-                                form.wrappedValue.category = ""
+                        }
+                        pField("指定模型（可选）") {
+                            TextField("留空使用通道默认模型", text: form.model)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        pField("结果输出处理") {
+                            Picker("", selection: form.output) {
+                                Text("默认（替换选区）").tag(OutputMode?.none)
+                                Text("面板内展示").tag(OutputMode?.some(.show))
+                                Text("替换原选区").tag(OutputMode?.some(.replace))
+                                Text("复制到剪贴板").tag(OutputMode?.some(.copy))
+                                Text("解析为日程/待办").tag(OutputMode?.some(.schedule))
+                                Text("直接复制原文（免模型）").tag(OutputMode?.some(.copyRaw))
+                                Text("直接存入 Obsidian 笔记（免模型）").tag(OutputMode?.some(.obsidianClip))
                             }
-                            if !model.groupOptions.isEmpty { Divider() }
-                            ForEach(model.groupOptions, id: \.self) { name in
-                                Button(name) {
-                                    // 换组时原分类不在新组里就清掉，避免带着旧分类过去
-                                    if name != row.form.group,
-                                       !model.categoryOptions(in: name).contains(row.form.category) {
-                                        form.wrappedValue.category = ""
-                                    }
-                                    form.wrappedValue.group = name
-                                }
-                            }
-                        } label: { Image(systemName: "chevron.up.chevron.down") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                            .help("选择已有分组")
-                    }
-                }
-                let categories = model.categoryOptions(in: row.form.group)
-                LabeledContent("分类") {
-                    HStack(spacing: 4) {
-                        TextField("分类", text: form.category, prompt: Text("组内二级分类，可选；分组为空时忽略"))
                             .labelsHidden()
-                        Menu {
-                            Button("不分类") { form.wrappedValue.category = "" }
-                            if !categories.isEmpty { Divider() }
-                            ForEach(categories, id: \.self) { name in
-                                Button(name) { form.wrappedValue.category = name }
-                            }
-                        } label: { Image(systemName: "chevron.up.chevron.down") }
-                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                            .help("选择该分组下已有分类")
-                            .disabled(row.form.group.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
-            }
-            Section(row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
-                    : "内容（{{说明}} 是占位符：粘贴后光标停在第一个占位符并选中它）") {
-                TextEditor(text: form.content)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(minHeight: 180)
-            }
-            if row.form.type == .action {
-                Section("系统提示词（可选）") {
-                    TextEditor(text: form.system)
-                        .font(.system(.body, design: .monospaced))
-                        .frame(minHeight: 50)
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-// MARK: - 终端命令与看板（2026-12-09 收编）
-
-private struct CommandsTab: View {
-    @Bindable var model: SettingsModel
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                TextField("搜索", text: $model.commandQuery,
-                          prompt: Text("搜标题、命令、口语词、IP"))
-                    .textFieldStyle(.roundedBorder)
-                    .padding([.top, .horizontal], 6)
-                List(model.filteredCommands, id: \.id, selection: Binding(
-                    get: { model.commandSelection },
-                    set: { if let id = $0 { model.selectCommand(id) } }
-                )) { cmd in
-                    HStack(spacing: 6) {
-                        if cmd.sensitive { Text("🔒") } else { Image(systemName: "terminal").font(.caption2) }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(cmd.title).lineLimit(1)
-                            Text(cmd.sensitive ? "敏感凭据 · \(cmd.sourceLabel)"
-                                 : String(cmd.cmd.prefix(64)) + (cmd.cmd.count > 64 ? "…" : ""))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Spacer()
-                        if cmd.hidden { Image(systemName: "eye.slash").font(.caption2).foregroundStyle(.tertiary) }
                     }
-                    .tag(cmd.id)
-                }
-                Toggle("显示已隐藏条目", isOn: $model.commandShowHidden)
-                    .font(.caption)
-                    .padding(.horizontal, 8)
-                HStack(spacing: 4) {
-                    Button { model.addCustomCommand() } label: { Image(systemName: "plus") }
-                        .buttonStyle(.borderless)
-                        .help("新增自定义命令")
-                    Spacer()
-                    Text("\(model.commandRows.count) 条").font(.caption).foregroundStyle(.secondary)
-                }
-                .padding(6)
-            }
-            .frame(width: 300)
-
-            Divider()
-
-            if model.selectedCommandIndex != nil {
-                CommandDetailView(model: model)
-            } else {
-                Text("选择左侧命令，或点 + 新增").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-}
-
-private struct CommandDetailView: View {
-    @Bindable var model: SettingsModel
-
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("来源", value: model.cmdSourceLabel)
-                if model.cmdSensitive {
-                    Text("🔒 敏感凭据：严禁拼入发往外部模型的上下文，⌘E 只展示本地注释")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                TextField("中文标题", text: $model.cmdTitle)
-                TextField("分类", text: $model.cmdCategory)
-                TextField("命令内容", text: $model.cmdText,
-                          prompt: Text("支持 <param> 与 {{param}} 填空槽"), axis: .vertical)
-                    .font(.system(.body, design: .monospaced))
-                    .lineLimit(2...5)
-                TextField("口语同义词", text: $model.cmdKeywords,
-                          prompt: Text("空格分隔；全拼/首字母可检索，AI 生命令自动追加"), axis: .vertical)
-                    .lineLimit(1...3)
-                TextField("用途说明", text: $model.cmdDesc, axis: .vertical)
-                    .lineLimit(1...3)
-                TextField("备注（# 开头，自动提取 IP/端口/SSH 生成速拷胶囊）", text: $model.cmdComment, axis: .vertical)
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(1...4)
-                Toggle("在面板中隐藏", isOn: $model.cmdHidden)
-                if !model.quickTokenPreview.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("速拷胶囊预览").font(.caption).foregroundStyle(.secondary)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(model.quickTokenPreview, id: \.self) { token in
-                                    Text(token.label)
-                                        .font(.caption)
-                                        .padding(.horizontal, 8).padding(.vertical, 3)
-                                        .background(Capsule().fill(Color.dockAccent.opacity(0.12)))
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .help(token.value)
-                                }
-                            }
+                } else {
+                    HStack(spacing: 12) {
+                        pField("所属分组") {
+                            TextField("留空归入「常用」", text: form.group)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        pField("子分类") {
+                            TextField("可选子分类", text: form.category)
+                                .textFieldStyle(.roundedBorder)
                         }
                     }
                 }
-            } footer: {
-                EmptyView()
-            }
-            Section {
-                HStack {
-                    Button("保存修改") { model.saveCommandEdit() }
-                        .buttonStyle(.borderedProminent)
-                    if model.cmdIsDeletable {
-                        Button("删除命令", role: .destructive) { model.deleteSelectedCommand() }
-                        Text("仅自定义 / AI 沉淀条目可删除；自动扫描项只可隐藏或覆盖")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text("自动扫描项：修改写入覆盖层，不碰 zshrc / 脚本 / Paste 原数据")
-                            .font(.caption).foregroundStyle(.secondary)
+
+                pField("搜索关键词（逗号分隔，支持拼音首字母检索）") {
+                    TextField("如 fy, 翻译, 精译", text: form.keywords)
+                        .textFieldStyle(.roundedBorder)
+                }
+
+                if row.form.type == .action {
+                    pField("System 指令（可选）") {
+                        TextEditor(text: form.system)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .frame(height: 68)
+                            .padding(4)
+                            .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
                     }
                 }
+
+                pField(row.form.type == .action ? "Prompt 模板（用 {{selection}} 代表选中文本）" : "提示词内容（支持 {{clipboard}} 剪贴板变量）") {
+                    TextEditor(text: form.content)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .frame(minHeight: 160)
+                        .padding(4)
+                        .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                }
+
+                Text("提示：编辑完成后点窗口右下角「保存全局配置 ⌘S」统一落盘生效。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(GlassTheme.inkSub)
             }
+            .padding(20)
         }
-        .formStyle(.grouped)
+    }
+
+    private func pField<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.black.opacity(0.62))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-// MARK: - 调用历史台账（2026-12-09 收编：合入 ⌘K AI 生命令与命令解释）
+// MARK: - Tab 5: 📊 调用历史台账（3 张 KPI 白卡 + 筛选栏 + 白卡台账表）
 
 private struct HistoryTab: View {
     @Bindable var model: SettingsModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                statCard(label: "累计记录", value: "\(model.historyEntries.count) 笔")
-                statCard(label: "涉及模型通道",
-                         value: "\(Set(model.historyEntries.map(\.target)).count) 个")
-                statCard(label: "最近记录",
-                         value: model.historyEntries.first.map { Self.timeText($0.createdAt) } ?? "—")
-                Spacer()
-                TextField("搜索", text: $model.historyQuery, prompt: Text("搜标题、输入、输出"))
-                    .textFieldStyle(.roundedBorder)
-                    .frame(width: 220)
-                Button("清空", role: .destructive) { model.onClearHistory?() }
-                    .disabled(model.historyEntries.isEmpty)
-            }
-            .padding(12)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                // 顶部 3 张 KPI 白卡（对齐 HTML 原型）
+                HStack(spacing: 12) {
+                    kpiCard(
+                        value: "\(model.historyEntries.count) 笔",
+                        subtitle: "本机 SQLite 累计记录（划词 + AI生命令 + 解释）"
+                    )
+                    kpiCard(
+                        value: "\(Set(model.historyEntries.map(\.target)).count) 个通道",
+                        subtitle: "涉及模型服务通道总数"
+                    )
+                    kpiCard(
+                        value: model.historyEntries.first.map { Self.timeText($0.createdAt) } ?? "暂无记录",
+                        subtitle: "最近一次模型调用时间"
+                    )
+                }
 
-            List(model.filteredHistory) { entry in
-                DisclosureGroup {
-                    VStack(alignment: .leading, spacing: 8) {
-                        labeled("输入", entry.input)
-                        labeled("输出", entry.output)
-                        HStack {
-                            Spacer()
-                            Button("复制输出") { model.onCopyHistory?(entry.output) }
-                                .controlSize(.small)
-                        }
+                // 筛选与搜索工具条
+                HStack(spacing: 10) {
+                    Picker("", selection: $model.historyKindFilter) {
+                        Text("全部").tag("all")
+                        Text("⌘K 生命令").tag("cmd_gen")
+                        Text("📖 命令解释").tag("cmd_exp")
+                        Text("⚡ 划词动作").tag("action")
                     }
-                    .padding(.vertical, 4)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(kindPill(entry.title))
-                            .font(.caption2)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(Color.dockAccent.opacity(0.12)))
-                            .fixedSize()
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                            Text(entry.input.prefix(60).replacingOccurrences(of: "\n", with: " ⏎ "))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text(Self.timeText(entry.createdAt)).font(.caption).foregroundStyle(.secondary)
-                            Text(entry.target).font(.caption2).foregroundStyle(.tertiary).lineLimit(1)
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 280)
+
+                    Spacer()
+
+                    TextField("搜索标题、输入或输出结果…", text: $model.historyQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 230)
+
+                    GlassActionButton(title: "清空台账", danger: true) {
+                        model.onClearHistory?()
+                    }
+                    .disabled(model.historyEntries.isEmpty)
+                }
+
+                // 台账白卡列表
+                SettingsWhiteCard {
+                    HStack(spacing: 10) {
+                        Text("时间").frame(width: 95, alignment: .leading)
+                        Text("类型").frame(width: 96, alignment: .leading)
+                        Text("输入意图 / 选区摘要 → 输出结果").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("模型通道").frame(width: 150, alignment: .leading)
+                        Text("操作").frame(width: 68, alignment: .trailing)
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Color.black.opacity(0.025))
+
+                    if model.filteredHistory.isEmpty {
+                        Text(model.general.keepHistory
+                             ? "暂无匹配的调用记录（使用 ⌘K 生命令、⌘E 解释或 ⌥Space 划词动作后将自动记录在此）"
+                             : "当前未开启历史记录：请前往「⚙️ 通用与存储」勾选「记录调用历史台账」并保存")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(GlassTheme.inkSub)
+                            .padding(24)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    } else {
+                        ForEach(model.filteredHistory) { entry in
+                            Rectangle().fill(GlassTheme.divider).frame(height: 1)
+                            historyRow(entry)
                         }
                     }
                 }
             }
-            .listStyle(.inset)
+            .padding(20)
         }
     }
 
-    private func statCard(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.system(size: 15, weight: .semibold))
-            Text(label).font(.caption2).foregroundStyle(.secondary)
+    private func kpiCard(value: String, subtitle: String) -> some View {
+        SettingsWhiteCard {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(value)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(GlassTheme.ink)
+                Text(subtitle)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
         }
-        .padding(.horizontal, 12).padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
     }
 
-    private func kindPill(_ title: String) -> String {
-        if title.contains("AI 生命令") { return "⌘K 生命令" }
-        if title.contains("命令解释") { return "📖 解释" }
-        return "⚡ 划词"
+    private func badgeInfo(for title: String) -> (String, SettingsBadgeTone) {
+        if title.contains("AI 生命令") { return ("⌘K 生命令", .neutral) }
+        if title.contains("命令解释") { return ("📖 命令解释", .warn) }
+        return ("⚡ 划词动作", .ok)
     }
 
-    private func labeled(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(text)
-                .font(.system(size: 12, design: .monospaced))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+    private func historyRow(_ entry: HistoryEntry) -> some View {
+        let expanded = model.expandedHistoryID == entry.id
+        let (badgeText, tone) = badgeInfo(for: entry.title)
+        let inOne = entry.input.replacingOccurrences(of: "\n", with: " ").prefix(42)
+        let outOne = entry.output.replacingOccurrences(of: "\n", with: " ").prefix(52)
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(Self.timeText(entry.createdAt))
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .frame(width: 95, alignment: .leading)
+
+                SettingsPillBadge(text: badgeText, tone: tone)
+                    .frame(width: 96, alignment: .leading)
+
+                Button {
+                    model.expandedHistoryID = expanded ? nil : entry.id
+                } label: {
+                    Text("「\(inOne)」 → \(outOne)")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(GlassTheme.ink)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+
+                Text(entry.target)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .lineLimit(1)
+                    .frame(width: 150, alignment: .leading)
+
+                GlassActionButton(title: "复制") {
+                    model.onCopyHistory?(entry.output)
+                    model.message = "✓ 已复制该条输出结果"
+                    model.isError = false
+                }
+                .frame(width: 68, alignment: .trailing)
+            }
+
+            if expanded {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("输入原文：\(entry.input.prefix(800))")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(GlassTheme.inkSub)
+                    Text("模型输出：\(entry.output.prefix(1500))")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(GlassTheme.ink)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 8))
+            }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
     private static func timeText(_ date: Date) -> String {
-        date.formatted(.dateTime.month().day().hour().minute())
+        date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
     }
 }

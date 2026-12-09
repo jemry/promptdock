@@ -89,12 +89,17 @@ public struct CommandItem: Codable, Identifiable, Sendable, Equatable, Hashable 
     }
 
     /// 映射为虚拟 Prompt 以统一走 Matcher / Frecency / FavoritesStore。
+    /// 敏感凭据正文强制置空，避免密码明文字符参与模糊检索泄露；同时将速拷胶囊（IP/端口/域名）与本地备注纳入关键词，支持按服务器 IP 或环境名秒搜。
     public func toVirtualPrompt() -> Prompt {
         let groupName = (category == PromptGroups.credentialsGroupName || sensitive)
             ? PromptGroups.credentialsGroupName
             : PromptGroups.commandsGroupName
         var allKeywords = keywords
+        for tok in quickTokens where !tok.value.isEmpty {
+            allKeywords.append(tok.value)
+        }
         if !desc.isEmpty { allKeywords.append(desc) }
+        if !comment.isEmpty { allKeywords.append(comment) }
         return Prompt(
             id: id,
             title: title,
@@ -103,7 +108,7 @@ public struct CommandItem: Codable, Identifiable, Sendable, Equatable, Hashable 
             tags: [category],
             group: groupName,
             category: category,
-            content: cmd
+            content: sensitive ? "" : cmd
         )
     }
 }

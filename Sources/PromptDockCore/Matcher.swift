@@ -1,6 +1,7 @@
 import Foundation
 
-public struct RankedPrompt: Sendable, Equatable {
+public struct RankedPrompt: Identifiable, Sendable, Equatable {
+    public var id: String { prompt.id }
     public var prompt: Prompt
     /// 综合分：匹配分 + frecency 加成。
     public var score: Double

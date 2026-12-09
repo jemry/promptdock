@@ -81,9 +81,10 @@ public enum CommandStore {
         }
 
         for var pb in pinboardItems {
-            guard !pb.id.isEmpty, !pb.cmd.isEmpty, seenIDs.insert(pb.id).inserted else { continue }
-            if !pb.sensitive && seenNonSensitiveCmds.contains(pb.cmd) { continue }
-            if let ov = store.overrides[pb.id] {
+            let trimmed = pb.cmd.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pb.id.isEmpty, !trimmed.isEmpty, seenIDs.insert(pb.id).inserted else { continue }
+            if !pb.sensitive && seenNonSensitiveCmds.contains(trimmed) { continue }
+            if let ov = store.overrides[pb.id] ?? (pb.sensitive ? nil : store.overrides[trimmed]) {
                 applyOverride(ov, to: &pb)
             } else {
                 rehydrate(&pb, paramDefaults: [:])
@@ -93,6 +94,7 @@ public enum CommandStore {
             }
         }
 
+        prewarmSearchIndex(result)
         return result
     }
 
@@ -164,6 +166,16 @@ public enum CommandStore {
         item.quickTokens = QuickTokenExtractor.extract(
             title: item.title, desc: item.desc, comment: item.comment, cmd: item.cmd, sensitive: item.sensitive
         )
+    }
+
+    /// 预热中文标题与高频关键词的拼音索引（hydrate 阶段一次性完成，消除输入时首帧 ICU 转换延迟）。
+    public static func prewarmSearchIndex(_ items: [CommandItem]) {
+        for item in items {
+            _ = Pinyin.index(for: item.title)
+            for kw in item.keywords.prefix(12) {
+                _ = Pinyin.index(for: kw)
+            }
+        }
     }
 
     /// 通用 macOS / Shell 排障精选内置备忘（零个人敏感信息）。

@@ -56,15 +56,15 @@ struct ScheduleCardView: View {
                         }
                     }
                     if let location = draft.location {
-                        GridRow { label("地点"); Text(location).textSelection(.enabled) }
+                        GridRow { label("地点"); Text(location) }
                     }
                     if let notes = draft.notes {
-                        GridRow { label("备注"); Text(notes).lineLimit(2).textSelection(.enabled) }
+                        GridRow { label("备注"); Text(notes).lineLimit(2) }
                     }
                     GridRow {
                         label("原文")
                         Text(model.activeInput.replacingOccurrences(of: "\n", with: " "))
-                            .lineLimit(2).foregroundStyle(.secondary).textSelection(.enabled)
+                            .lineLimit(2).foregroundStyle(.secondary)
                     }
                 }
                 .disabled(locked)

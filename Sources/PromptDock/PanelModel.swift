@@ -2,13 +2,19 @@ import Foundation
 import PromptDockCore
 
 enum PanelMode: Equatable {
-    /// ⌥Space：检索并粘贴 snippet。
+    /// ⌥Space（无选区）/ ⌥C：检索命令与提示词。
     case prompts
-    /// ⌥⇧Space：对选中文字执行 action。
+    /// ⌥Space（有选区）/ ⌥⇧Space：对选中文字执行动作。
     case actions(selection: String)
 }
 
-/// 顶栏内联输入条已移除（2026-12-03）：分组/分类的新建与重命名统一走 + 表单的两个 Tab。
+/// 顶层四大工作域（1:1 复刻 CmdPalette 分段胶囊导航）
+enum PaletteDomain: String, CaseIterable, Equatable {
+    case commands
+    case actions
+    case prompts
+    case ai
+}
 
 enum ActionPhase: Equatable {
     case choosing
@@ -17,8 +23,6 @@ enum ActionPhase: Equatable {
     case failed(String)
 }
 
-/// 浏览器插件经 promptdock://capture 传入的待收藏内容（spec 8.1，2026-12-04）：
-/// 面板顶部显示确认条，用户确认后才调模型并写入词汇表。
 struct ExternalCapture: Equatable {
     var text: String
     var context: String
@@ -26,7 +30,6 @@ struct ExternalCapture: Equatable {
     var title: String
 }
 
-/// + 按钮弹出的表单 Tab（spec 8.1，2026-12-03）。
 enum FormTab: Equatable {
     case addPrompt
     case manageGroups
@@ -35,52 +38,119 @@ enum FormTab: Equatable {
 @MainActor
 @Observable
 final class PanelModel {
+    // MARK: 宿主环境与四大工作域（CmdPalette 风格）
+
+    var domain: PaletteDomain = .commands
+    var hostAppName: String = "当前应用"
+    var hostIsTerminal: Bool = false
+
     // MARK: 终端命令引擎（2026-12-09 收编）
 
-    /// hydrate 后的完整命令目录（含速拷胶囊），由 AppDelegate 在加载/沉淀后装配。
     private(set) var commandItems: [CommandItem] = []
-    /// 命令 id → 条目（含 AI 候选）：选中项 id 命中即为命令条目，↩ 走命令投递而非提示词粘贴。
     private(set) var commandsByID: [String: CommandItem] = [:]
-    /// ⌘K AI 生成的候选命令：非空且处于候选态时列表只显示候选（选择阶段）。
+    private(set) var sensitiveCommandIDs: Set<String> = []
     private(set) var aiCandidates: [CommandItem] = []
     var isGeneratingAI = false
-    /// ⌘E 解释卡内容；nil = 未展开。sensitive 条目只显示本地注释。
     var explainCard: String?
     var isExplaining = false
+    var commandParamValues: [String: String] = [:]
+    var isEditingCommandParam = false
+    var revealSensitiveInPanel = false
 
-    /// 当前选中的命令条目（常规目录或 AI 候选）。
+    private(set) var commandSubcategories: [(name: String, count: Int)] = []
+    var selectedCommandSubcat: String = "all"
+
+    var showQuickAddCommand = false
+    var quickCmdTitle = ""
+    var quickCmdText = ""
+    var quickCmdKeywords = ""
+
+    private(set) var rowIndexByID: [String: Int] = [:]
+    private(set) var scrollRequestToken = 0
+    private(set) var scrollTargetID: String?
+    private var lastSyncedSelectedID: String?
+    private var suppressQueryDidSet = false
+
     var selectedCommand: CommandItem? {
         guard let id = selected?.prompt.id else { return nil }
         return commandsByID[id]
     }
 
-    /// 选中命令按参数默认值渲染后的实际文本（AI 候选与普通命令一致）。
     var selectedResolvedCommand: String? {
         guard let cmd = selectedCommand else { return nil }
-        return CommandParameterParser.resolve(cmd.cmd, params: cmd.params, values: [:])
+        return CommandParameterParser.resolve(cmd.cmd, params: cmd.params, values: commandParamValues)
     }
 
-    /// 装配命令目录：虚拟 Prompt 与真提示词一起进分组/检索管道（「终端命令」「服务器与凭据」自动成组）。
     func setCommandItems(_ items: [CommandItem]) {
         commandItems = items
         commandsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        sensitiveCommandIDs = Set(items.filter(\.sensitive).map(\.id))
         aiCandidates = []
+        rebuildCommandSubcategories()
         if phase == .choosing { recompute() }
     }
 
-    /// ⌘K 结果上屏：列表切换为 AI 候选（保持给出顺序），候选也进 commandsByID 走统一投递。
     func showAICandidates(_ items: [CommandItem]) {
         aiCandidates = items
-        for item in items { commandsByID[item.id] = item }
+        domain = .ai
+        var map = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+        for item in items { map[item.id] = item }
+        commandsByID = map
         isGeneratingAI = false
         explainCard = nil
         recompute()
     }
 
-    /// 只在内容真的变化时重排：输入框获得焦点时会把同样的值写回一次，无条件重排会冲掉外部入口的预选（2026-12-07 实测）。
-    var query = "" { didSet { if query != oldValue { aiCandidates = []; recompute() } } }
+    func clearAICandidates() {
+        guard !aiCandidates.isEmpty else { return }
+        aiCandidates = []
+        commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+        recompute()
+    }
+
+    var snippetPromptCount: Int {
+        allPrompts.filter { $0.type == .snippet && commandsByID[$0.id] == nil }.count
+    }
+
+    var actionPromptCount: Int {
+        allPrompts.filter { $0.type == .action }.count
+    }
+
+    func switchDomain(_ target: PaletteDomain) {
+        guard domain != target else { return }
+        domain = target
+        explainCard = nil
+        isExplaining = false
+        showQuickAddCommand = false
+        switch target {
+        case .actions:
+            if case .prompts = mode { mode = .actions(selection: "") }
+        case .commands, .prompts, .ai:
+            if case .actions = mode { mode = .prompts }
+        }
+        recompute()
+    }
+
+    func selectCommandSubcat(_ subcat: String) {
+        guard selectedCommandSubcat != subcat else { return }
+        selectedCommandSubcat = subcat
+        recompute()
+    }
+
+    var query = "" {
+        didSet {
+            guard !suppressQueryDidSet, query != oldValue else { return }
+            if !aiCandidates.isEmpty && domain != .ai {
+                aiCandidates = []
+                commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+            }
+            recompute()
+        }
+    }
     private(set) var results: [RankedPrompt] = []
-    var selection = 0
+    var selection = 0 {
+        didSet { syncSelectedCommandState() }
+    }
     var notice: String?
 
     // MARK: 面板内表单与交互状态（原视图 @State，本机 CommandLineTools 无 SwiftUIMacros，统一收拢到模型层）
@@ -241,28 +311,24 @@ final class PanelModel {
     /// 是否显示分组栏：存在至少一个显式分组。
     var hasGroups: Bool { groupTabs.count > 1 }
 
-    /// 分组/分类下的条目数（tab 与 chips 的计数角标）。
+
     func count(inGroup group: String, category: String? = nil) -> Int {
-        let wanted: PromptType = mode == .prompts ? .snippet : .action
-        let visible = allPrompts.filter { $0.type == wanted }
+        let visible = allPrompts.filter { $0.type == .snippet && commandsByID[$0.id] == nil }
         if group == PromptGroups.favoritesName {
             return PromptGroups.filterFavorites(visible, ids: favorites).count
         }
         return PromptGroups.filter(visible, group: group, category: category).count
     }
 
-    /// 指定分组的分类列表（含声明空分类）：条目右键「移动到」与表单分类下拉共用。
     func categories(inGroup group: String) -> [String] {
-        let wanted: PromptType = mode == .prompts ? .snippet : .action
-        return PromptGroups.categories(of: allPrompts.filter { $0.type == wanted },
-                                       group: group, declared: declaredCategories[group] ?? [])
+        let visible = allPrompts.filter { $0.type == .snippet && commandsByID[$0.id] == nil }
+        return PromptGroups.categories(of: visible, group: group, declared: declaredCategories[group] ?? [])
     }
 
     func selectGroup(_ group: String) {
         guard group != activeGroup else { return }
         activeGroup = group
         activeCategory = nil
-        aiCandidates = []      // 切组离开 AI 候选态
         recompute()
     }
 
@@ -272,17 +338,29 @@ final class PanelModel {
         recompute()
     }
 
-    /// ⇥ 下一个分组（循环）。
+    /// ⇥ 在四大顶层工作域间循环切换
     func cycleGroup() {
-        guard let index = groupTabs.firstIndex(of: activeGroup) else { return }
-        selectGroup(groupTabs[(index + 1) % groupTabs.count])
+        let all = PaletteDomain.allCases
+        guard let idx = all.firstIndex(of: domain) else { return }
+        switchDomain(all[(idx + 1) % all.count])
     }
 
-    /// [ / ] 切换分类（nil=全部 参与循环）。
+    /// [ / ] 在当前工作域的第二层分类胶囊间循环切换
     func cycleCategory(_ delta: Int) {
-        let options: [String?] = [nil] + groupCategories
-        guard let index = options.firstIndex(where: { $0 == activeCategory }) else { return }
-        selectCategory(options[(index + delta + options.count) % options.count])
+        if domain == .commands {
+            let cats = commandSubcategories.map(\.name)
+            guard cats.count > 1, let idx = cats.firstIndex(of: selectedCommandSubcat) else { return }
+            selectCommandSubcat(cats[(idx + delta + cats.count) % cats.count])
+        } else if domain == .prompts {
+            if !groupCategories.isEmpty {
+                let options: [String?] = [nil] + groupCategories
+                guard let index = options.firstIndex(where: { $0 == activeCategory }) else { return }
+                selectCategory(options[(index + delta + options.count) % options.count])
+            } else if hasGroups {
+                guard let index = groupTabs.firstIndex(of: activeGroup) else { return }
+                selectGroup(groupTabs[(index + delta + groupTabs.count) % groupTabs.count])
+            }
+        }
     }
 
     private var allPrompts: [Prompt] = []
@@ -318,17 +396,18 @@ final class PanelModel {
         focusRequest += 1
     }
 
+
     func prepare(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
                  selectionSourceApp: String? = nil, favorites: Set<String> = [],
                  declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:],
                  commandItems: [CommandItem] = [], initialGroup: String? = nil) {
         self.mode = mode
         self.selectionSourceApp = selectionSourceApp
-        // 命令条目转虚拟 Prompt 混入统一检索管道：「终端命令」「服务器与凭据」自动成组（spec 收编 2026-12-09）
         self.commandItems = commandItems
         self.commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+        self.sensitiveCommandIDs = Set(commandItems.filter(\.sensitive).map(\.id))
         self.aiCandidates = []
-        self.allPrompts = prompts + commandItems.map { $0.toVirtualPrompt() }
+        self.allPrompts = prompts
         self.frecency = frecency
         self.notice = notice
         self.favorites = favorites
@@ -342,17 +421,57 @@ final class PanelModel {
         favorited = false
         favoriting = false
         activeInput = ""
+        explainCard = nil
+        isExplaining = false
+        isGeneratingAI = false
+        revealSensitiveInPanel = false
+        isEditingCommandParam = false
+        showQuickAddCommand = false
+        quickCmdTitle = ""
+        quickCmdText = ""
+        quickCmdKeywords = ""
+        hoveredID = nil
+        lastRowClick = nil
+        lastSyncedSelectedID = nil
         resetSchedule()
         addingPrompt = false
         editingPrompt = nil
         pendingDelete = nil
         pendingCapture = nil
-        activeGroup = initialGroup ?? PromptGroups.defaultName
-        activeCategory = nil
         fallbackActive = false
-        results = []        // 输入回退模式会保留已选动作，重开面板不能沿用上一次的选中项
+        results = []
         selection = 0
-        query = ""          // 触发 recompute
+
+        switch mode {
+        case .actions:
+            self.domain = .actions
+        case .prompts:
+            if let g = initialGroup {
+                if g == PromptGroups.commandsGroupName {
+                    self.domain = .commands
+                    self.selectedCommandSubcat = "all"
+                } else if g == PromptGroups.credentialsGroupName {
+                    self.domain = .commands
+                    self.selectedCommandSubcat = PromptGroups.credentialsGroupName
+                } else {
+                    self.domain = .prompts
+                    self.activeGroup = g
+                    self.activeCategory = nil
+                }
+            } else if !commandItems.isEmpty {
+                self.domain = .commands
+                self.selectedCommandSubcat = "all"
+            } else {
+                self.domain = .prompts
+                self.activeGroup = PromptGroups.defaultName
+                self.activeCategory = nil
+            }
+        }
+
+        suppressQueryDidSet = true
+        self.query = ""
+        suppressQueryDidSet = false
+        rebuildCommandSubcategories()
         recompute()
         focusRequest += 1
     }
@@ -362,15 +481,32 @@ final class PanelModel {
         recompute()
     }
 
-    /// 外部入口指定了动作 id 时预选该条（spec 8.1，2026-12-04）：只选中不执行，↩ 才执行。
     func preselect(promptID: String) {
+        if allPrompts.contains(where: { $0.id == promptID && $0.type == .snippet }) {
+            domain = .prompts
+            recompute()
+        }
         guard let index = results.firstIndex(where: { $0.prompt.id == promptID }) else { return }
         selection = index
+        requestScroll(to: promptID)
     }
 
     func move(_ delta: Int) {
         guard !results.isEmpty else { return }
         selection = min(max(selection + delta, 0), results.count - 1)
+        if let id = selected?.prompt.id {
+            requestScroll(to: id)
+        }
+    }
+
+    func selectByID(_ id: String) {
+        guard let idx = results.firstIndex(where: { $0.prompt.id == id }) else { return }
+        selection = idx
+    }
+
+    func refreshAfterFavoriteToggle() {
+        rebuildCommandSubcategories()
+        recompute()
     }
 
     func beginAction(_ prompt: Prompt, input: String, output mode: OutputMode, targetLabel: String) {
@@ -410,56 +546,149 @@ final class PanelModel {
         focusRequest += 1
     }
 
+    private func requestScroll(to targetID: String) {
+        scrollTargetID = targetID
+        scrollRequestToken += 1
+    }
+
+    private func syncSelectedCommandState() {
+        let currentID = selected?.prompt.id
+        guard currentID != lastSyncedSelectedID else { return }
+        lastSyncedSelectedID = currentID
+        explainCard = nil
+        isExplaining = false
+        revealSensitiveInPanel = false
+        if let id = currentID, let cmd = commandsByID[id], !cmd.params.isEmpty {
+            commandParamValues = Dictionary(uniqueKeysWithValues: cmd.params.map { ($0.name, $0.defaultValue) })
+        } else {
+            commandParamValues = [:]
+        }
+    }
+
+    private func rebuildCommandSubcategories() {
+        var counts: [String: Int] = [:]
+        var favCnt = 0
+        var freqCnt = 0
+        for it in commandItems {
+            counts[it.category, default: 0] += 1
+            if favorites.contains(it.id) { favCnt += 1 }
+            if (frecency[it.id] ?? 0) > 0 { freqCnt += 1 }
+        }
+        var out: [(String, Int)] = [("all", commandItems.count)]
+        if favCnt > 0 { out.append(("⭐ 收藏", favCnt)) }
+        if freqCnt > 0 { out.append(("🔥 常用", freqCnt)) }
+        let preferredOrder = ["服务器与凭据", "网络守护", "AI终端", "个人脚本", "平台CLI", "排障备忘", "收藏片段"]
+        for k in preferredOrder {
+            if let c = counts.removeValue(forKey: k), c > 0 {
+                out.append((k, c))
+            }
+        }
+        for k in counts.keys.sorted() {
+            if let c = counts[k], c > 0 {
+                out.append((k, c))
+            }
+        }
+        commandSubcategories = out
+        if !out.contains(where: { $0.0 == selectedCommandSubcat }) {
+            selectedCommandSubcat = "all"
+        }
+    }
+
+    private func refreshRowIndices() {
+        var map: [String: Int] = [:]
+        for (idx, item) in results.enumerated() {
+            map[item.prompt.id] = idx + 1
+        }
+        rowIndexByID = map
+    }
+
     private func recompute() {
-        // ⌘K AI 候选态：列表只显示候选（保持模型给出的推荐顺序），输入或切组即退出
-        if !aiCandidates.isEmpty, mode == .prompts, phase == .choosing {
+        fallbackActive = false
+
+        switch domain {
+        case .ai:
             results = aiCandidates.enumerated().map { index, item in
                 RankedPrompt(prompt: item.toVirtualPrompt(), score: Double(aiCandidates.count - index),
                              matchScore: 1, frecency: 0)
             }
+            refreshRowIndices()
             selection = 0
-            return
-        }
-        let wanted: PromptType = mode == .prompts ? .snippet : .action
-        let visible = allPrompts.filter { $0.type == wanted }
-        fallbackActive = false
+            syncSelectedCommandState()
+            requestScroll(to: "__LIST_TOP__")
 
-        guard mode == .prompts else {
-            // 输入回退模式不过滤：输入框承载待处理内容，动作列表始终全量可选
+        case .actions:
+            let visible = allPrompts.filter { $0.type == .action }
             if isInputFallbackMode {
-                // 列表不随输入变化，保留已选动作（菜单「新建日程…」预选后边打字边保持，spec 9.9）
                 let keep = selected?.prompt.id
                 results = Matcher.rank(prompts: visible, frecency: frecency, query: "")
+                refreshRowIndices()
                 selection = keep.flatMap { id in results.firstIndex { $0.prompt.id == id } } ?? 0
+                syncSelectedCommandState()
             } else {
                 results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
+                refreshRowIndices()
                 selection = 0
+                syncSelectedCommandState()
+                requestScroll(to: "__LIST_TOP__")
             }
-            return
-        }
 
-        // 分组只在提示词面板生效：tab/分类随数据派生，热重载后当前组消失则纠回默认组
-        groupTabs = PromptGroups.tabs(of: visible, favorites: favorites, declared: declaredGroups)
-        if !groupTabs.contains(activeGroup) { activeGroup = PromptGroups.defaultName }
-        groupCategories = PromptGroups.categories(of: visible, group: activeGroup,
-                                                  declared: declaredCategories[activeGroup] ?? [])
-        if let category = activeCategory, !groupCategories.contains(category) { activeCategory = nil }
+        case .commands:
+            let filteredCmds: [CommandItem]
+            switch selectedCommandSubcat {
+            case "all":
+                filteredCmds = commandItems
+            case "⭐ 收藏":
+                filteredCmds = commandItems.filter { favorites.contains($0.id) }
+            case "🔥 常用":
+                filteredCmds = commandItems.filter { (frecency[$0.id] ?? 0) > 0 }
+            default:
+                filteredCmds = commandItems.filter { $0.category == selectedCommandSubcat }
+            }
+            let virtualPrompts = filteredCmds.map { $0.toVirtualPrompt() }
+            var ranked = Matcher.rank(prompts: virtualPrompts, frecency: frecency, query: query, skipContentIDs: sensitiveCommandIDs)
 
-        // 收藏 tab 跨分组混合显示；其余 tab 按组 + 分类过滤
-        let scoped: [Prompt]
-        if activeGroup == PromptGroups.favoritesName {
-            scoped = PromptGroups.filterFavorites(visible, ids: favorites)
-        } else {
-            scoped = PromptGroups.filter(visible, group: activeGroup, category: activeCategory)
-        }
-        let ranked = Matcher.rank(prompts: scoped, frecency: frecency, query: query)
-        if !query.isEmpty, ranked.isEmpty, hasGroups {
-            // 范围兜底（spec 8.1）：当前组/分类零命中时退回该 type 全部条目，fallbackActive 提示
-            results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
-            fallbackActive = !results.isEmpty
-        } else {
+            if !query.isEmpty && ranked.isEmpty {
+                if selectedCommandSubcat != "all" {
+                    let allCmdVirtual = commandItems.map { $0.toVirtualPrompt() }
+                    ranked = Matcher.rank(prompts: allCmdVirtual, frecency: frecency, query: query, skipContentIDs: sensitiveCommandIDs)
+                }
+                if ranked.isEmpty {
+                    let snippets = allPrompts.filter { $0.type == .snippet }
+                    ranked = Matcher.rank(prompts: snippets, frecency: frecency, query: query)
+                }
+                fallbackActive = !ranked.isEmpty
+            }
             results = ranked
+            refreshRowIndices()
+            selection = 0
+            syncSelectedCommandState()
+            requestScroll(to: "__LIST_TOP__")
+
+        case .prompts:
+            let visible = allPrompts.filter { $0.type == .snippet }
+            groupTabs = PromptGroups.tabs(of: visible, favorites: favorites, declared: declaredGroups)
+            if !groupTabs.contains(activeGroup) { activeGroup = PromptGroups.defaultName }
+            groupCategories = PromptGroups.categories(of: visible, group: activeGroup,
+                                                      declared: declaredCategories[activeGroup] ?? [])
+            if let category = activeCategory, !groupCategories.contains(category) { activeCategory = nil }
+
+            let scoped: [Prompt]
+            if activeGroup == PromptGroups.favoritesName {
+                scoped = PromptGroups.filterFavorites(visible, ids: favorites)
+            } else {
+                scoped = PromptGroups.filter(visible, group: activeGroup, category: activeCategory)
+            }
+            let ranked = Matcher.rank(prompts: scoped, frecency: frecency, query: query)
+            if !query.isEmpty, ranked.isEmpty, hasGroups {
+                results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
+                fallbackActive = !results.isEmpty
+            } else {
+                results = ranked
+            }
+            refreshRowIndices()
+            selection = 0
+            syncSelectedCommandState()
+            requestScroll(to: "__LIST_TOP__")
         }
-        selection = 0
     }
 }

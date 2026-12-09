@@ -3,16 +3,27 @@ import Foundation
 /// 发送流式请求并逐个产出事件。取消迭代即取消网络请求。
 public enum LLMClient {
 
-    /// 默认跟随系统代理；显式指定时对本机地址不走代理（本地 Ollama）。
-    public static func sessionConfiguration(proxy: ProxySetting?) -> URLSessionConfiguration {
+    /// 判断目标 URL 是否为本机回环地址（Ollama localhost:11434 / LiteLLM 127.0.0.1:4000 等）。
+    public static func isLoopback(_ url: URL?) -> Bool {
+        guard let host = url?.host?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]")),
+              !host.isEmpty else { return false }
+        return host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".local")
+    }
+
+    /// 默认跟随系统代理；但对本机回环地址强制清空代理字典（即使系统开了全局代理也直连免代理）。
+    public static func sessionConfiguration(proxy: ProxySetting?, targetURL: URL? = nil) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 120    // 两次收到数据之间的最长间隔（本地大模型首字可能较慢）
         config.timeoutIntervalForResource = 600
+        if isLoopback(targetURL) {
+            config.connectionProxyDictionary = [:]
+            return config
+        }
         if let proxy {
             config.connectionProxyDictionary = [
                 "HTTPEnable": 1, "HTTPProxy": proxy.host, "HTTPPort": proxy.port,
                 "HTTPSEnable": 1, "HTTPSProxy": proxy.host, "HTTPSPort": proxy.port,
-                "ExceptionsList": ["localhost", "127.0.0.1", "*.local"],
+                "ExceptionsList": ["localhost", "127.0.0.1", "::1", "*.local"],
             ]
         }
         return config
@@ -25,7 +36,9 @@ public enum LLMClient {
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
-                let session = URLSession(configuration: configuration())
+                let cfg = configuration()
+                if isLoopback(request.url) { cfg.connectionProxyDictionary = [:] }
+                let session = URLSession(configuration: cfg)
                 defer { session.finishTasksAndInvalidate() }
                 do {
                     let (bytes, response) = try await session.bytes(for: request)

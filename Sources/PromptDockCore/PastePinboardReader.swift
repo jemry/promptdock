@@ -3,6 +3,20 @@ import Foundation
 import SQLite3
 
 /// 只读读取本机 Paste.app 收藏看板（`ZLISTENTITY.ZRAWTYPE = 2`）并与 `~/.secrets/promptdock-pinboards.json` (0600) 合并。
+public struct PasteSyncStatus: Sendable, Equatable {
+    public var ok: Bool
+    public var count: Int
+    public var schemaMismatch: Bool
+    public var error: String?
+
+    public init(ok: Bool, count: Int, schemaMismatch: Bool = false, error: String? = nil) {
+        self.ok = ok
+        self.count = count
+        self.schemaMismatch = schemaMismatch
+        self.error = error
+    }
+}
+
 public enum PastePinboardReader {
     public static let defaultPasteDBPath: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Containers/com.wiheads.paste/Data/Library/Application Support/Paste/db.sqlite")
@@ -33,21 +47,36 @@ public enum PastePinboardReader {
         return parseLegacyPinboardJSON(data)
     }
 
-    /// 从 Paste SQLite 只读同步收藏看板，保留 `secretFile` 中已有的深度注释与标题校准，并以 `0600` 权限原子落盘。
+    /// 从 Paste SQLite 只读同步收藏看板（带 Schema 版本探测与空解码失败可见保护）。
     @discardableResult
     public static func syncFromPasteDatabase(
         pasteDB: URL = defaultPasteDBPath,
         secretFile: URL = defaultPinboardsSecretFile
     ) -> (ok: Bool, count: Int, error: String?) {
-        guard FileManager.default.fileExists(atPath: pasteDB.path) else {
-            let existing = loadItems(secretFile: secretFile, pasteDB: pasteDB, autoSyncIfMissing: false)
-            return (!existing.isEmpty, existing.count, existing.isEmpty ? "未找到 Paste 数据库文件" : nil)
-        }
+        let s = syncWithStatus(pasteDB: pasteDB, secretFile: secretFile)
+        return (s.ok, s.count, s.error)
+    }
 
+    /// 执行同步并返回完整的 Schema 诊断状态；当检测到 Paste 升级改库时绝不清空已有缓存，且显式抛错。
+    @discardableResult
+    public static func syncWithStatus(
+        pasteDB: URL = defaultPasteDBPath,
+        secretFile: URL = defaultPinboardsSecretFile
+    ) -> PasteSyncStatus {
         // 先加载已有条目保留人工/迁移过的精准标题、分类、关键词与注释
         var preservedByID: [String: CommandItem] = [:]
         for item in loadItems(secretFile: secretFile, pasteDB: pasteDB, autoSyncIfMissing: false) {
             preservedByID[item.id] = item
+        }
+        let existingCount = preservedByID.count
+
+        guard FileManager.default.fileExists(atPath: pasteDB.path) else {
+            return PasteSyncStatus(
+                ok: existingCount > 0,
+                count: existingCount,
+                schemaMismatch: false,
+                error: existingCount == 0 ? "未找到 Paste 数据库文件" : nil
+            )
         }
 
         var db: OpaquePointer?
@@ -55,10 +84,23 @@ public enum PastePinboardReader {
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
-            let existing = Array(preservedByID.values)
-            return (!existing.isEmpty, existing.count, "读取 Paste 数据库需授予完全磁盘访问权限")
+            return PasteSyncStatus(
+                ok: existingCount > 0,
+                count: existingCount,
+                schemaMismatch: false,
+                error: "读取 Paste 数据库需授予完全磁盘访问权限"
+            )
         }
         defer { sqlite3_close(db) }
+
+        if let schemaErr = verifyPasteSchema(db) {
+            return PasteSyncStatus(
+                ok: false,
+                count: existingCount,
+                schemaMismatch: true,
+                error: schemaErr
+            )
+        }
 
         let sql = """
         SELECT l.ZNAME, i.Z_PK, i.ZTITLE, i.ZRAWTYPE, a.ZNAME, i.ZRAWPREVIEW, d.ZRAWPASTEBOARDITEMS
@@ -71,12 +113,19 @@ public enum PastePinboardReader {
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return (false, 0, "查询 Paste 看板表结构失败")
+            return PasteSyncStatus(
+                ok: false,
+                count: existingCount,
+                schemaMismatch: true,
+                error: "Paste 库格式已变更：准备看板查询语句失败"
+            )
         }
         defer { sqlite3_finalize(stmt) }
 
         var results: [CommandItem] = []
         var seenKey = Set<String>()
+        var candidateRowCount = 0
+        var decodedRowCount = 0
 
         while sqlite3_step(stmt) == SQLITE_ROW {
             let listName = colString(stmt, 0) ?? "看板"
@@ -88,8 +137,10 @@ public enum PastePinboardReader {
             let pbBlob = colBlob(stmt, 6)
 
             if appName == "Paste" && pk < 20 { continue }
+            candidateRowCount += 1
             let text = extractLosslessText(preview: prevBlob, pasteboard: pbBlob).trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }
+            decodedRowCount += 1
 
             let itemID = "pinboard:\(pk)"
             if var existing = preservedByID[itemID] {
@@ -131,6 +182,16 @@ public enum PastePinboardReader {
             if seenKey.insert(dk).inserted { results.append(item) }
         }
 
+        // 防静默读空：库里明明有看板记录，但一条都没能解码出文本，说明 Paste 升级改动了序列化格式
+        if candidateRowCount > 0 && decodedRowCount == 0 {
+            return PasteSyncStatus(
+                ok: false,
+                count: existingCount,
+                schemaMismatch: true,
+                error: "Paste 库格式已变更（检测到 \(candidateRowCount) 条看板记录但内容解码为空），已保留既有缓存 \(existingCount) 条"
+            )
+        }
+
         // 保留在 secretFile 中存在但不在本次扫描中的手工补充凭据项
         let scannedIDs = Set(results.map(\.id))
         for (id, old) in preservedByID where !scannedIDs.contains(id) {
@@ -139,10 +200,39 @@ public enum PastePinboardReader {
 
         do {
             try saveSecretFile(results, to: secretFile)
-            return (true, results.count, nil)
+            return PasteSyncStatus(ok: true, count: results.count, schemaMismatch: false, error: nil)
         } catch {
-            return (false, results.count, error.localizedDescription)
+            return PasteSyncStatus(ok: false, count: results.count, schemaMismatch: false, error: error.localizedDescription)
         }
+    }
+
+    /// 探测 Paste CoreData SQLite 必需的表与字段；若 Paste 大版本升级改了表结构，明确返回「Paste 库格式已变更」。
+    private static func verifyPasteSchema(_ db: OpaquePointer) -> String? {
+        let required: [(table: String, columns: Set<String>)] = [
+            ("ZLISTENTITY", ["Z_PK", "ZNAME", "ZRAWTYPE"]),
+            ("ZITEMENTITY", ["Z_PK", "ZTITLE", "ZRAWTYPE", "ZLIST", "ZRAWPREVIEW", "ZDISPLAYORDERINPINBOARD"]),
+            ("ZITEMDATAENTITY", ["ZITEM", "ZRAWPASTEBOARDITEMS"]),
+        ]
+        for spec in required {
+            var stmt: OpaquePointer?
+            let pragma = "PRAGMA table_info(\(spec.table))"
+            guard sqlite3_prepare_v2(db, pragma, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                return "Paste 库格式已变更（无法读取表 \(spec.table)）"
+            }
+            var found = Set<String>()
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let name = colString(stmt, 1) { found.insert(name.uppercased()) }
+            }
+            sqlite3_finalize(stmt)
+            if found.isEmpty {
+                return "Paste 库格式已变更（缺少核心表 \(spec.table)）"
+            }
+            let missing = spec.columns.subtracting(found).sorted()
+            if !missing.isEmpty {
+                return "Paste 库格式已变更（表 \(spec.table) 缺少字段：\(missing.joined(separator: ", "))）"
+            }
+        }
+        return nil
     }
 
     public static func saveSecretFile(_ items: [CommandItem], to secretFile: URL = defaultPinboardsSecretFile) throws {

@@ -15,6 +15,15 @@ public enum OutputMode: String, Sendable, Equatable {
     case replace, copy, show
     /// 解析为日程或待办，确认后写入系统日历 / 提醒事项（spec 9.9）。
     case schedule
+    /// 不调用大模型，直接将选中原文复制到剪贴板。
+    case copyRaw = "copy_raw"
+    /// 不调用大模型，直接将选中原文归档至 Obsidian 剪藏笔记目录。
+    case obsidianClip = "obsidian_clip"
+
+    /// 是否为免大模型本地直出动作。
+    public var isLocalAction: Bool {
+        self == .copyRaw || self == .obsidianClip
+    }
 }
 
 public struct Prompt: Sendable, Equatable, Identifiable {

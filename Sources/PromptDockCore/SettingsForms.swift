@@ -101,6 +101,7 @@ public struct GeneralForm: Sendable, Equatable {
     public var scanZshrc: Bool
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
+    public var keepHistory: Bool
 
     public init(_ s: Settings) {
         promptPanel = s.hotkeys.promptPanel
@@ -123,6 +124,7 @@ public struct GeneralForm: Sendable, Equatable {
         scanZshrc = s.commands.scanZshrc
         scanScripts = s.commands.scanScripts
         scanPastePinboards = s.commands.scanPastePinboards
+        keepHistory = s.keepHistory
     }
 
     public func apply(to s: inout Settings) throws {
@@ -187,6 +189,7 @@ public struct GeneralForm: Sendable, Equatable {
         s.commands.scanZshrc = scanZshrc
         s.commands.scanScripts = scanScripts
         s.commands.scanPastePinboards = scanPastePinboards
+        s.keepHistory = keepHistory
     }
 }
 
