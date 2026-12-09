@@ -193,16 +193,23 @@ public struct CommandScanSettings: Sendable, Equatable {
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
     public var aiGenerate: Bool
+    /// 用户自定义的额外 Shell 配置文件（如 ~/.zsh/aliases.zsh、~/.bashrc）
+    public var extraShellFiles: [String]
+    /// 用户自定义的额外脚本扫描目录（如 ~/bin、~/work/scripts）
+    public var extraScriptDirs: [String]
 
     public static let `default` = CommandScanSettings()
 
     public init(enabled: Bool = false, scanZshrc: Bool = false, scanScripts: Bool = false,
-                scanPastePinboards: Bool = false, aiGenerate: Bool = false) {
+                scanPastePinboards: Bool = false, aiGenerate: Bool = false,
+                extraShellFiles: [String] = [], extraScriptDirs: [String] = []) {
         self.enabled = enabled
         self.scanZshrc = scanZshrc
         self.scanScripts = scanScripts
         self.scanPastePinboards = scanPastePinboards
         self.aiGenerate = aiGenerate
+        self.extraShellFiles = extraShellFiles
+        self.extraScriptDirs = extraScriptDirs
     }
 
     public var zshrcActive: Bool { enabled && scanZshrc }

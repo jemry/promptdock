@@ -690,6 +690,8 @@ settings:
     scan_scripts: false      # 扫描 ~/scripts、~/.local/bin
     scan_paste_pinboards: false   # 读取 Paste.app 收藏看板
     ai_generate: false       # ⌘K 生成命令
+    extra_shell_files: []    # 额外 Shell 配置文件
+    extra_script_dirs: []    # 额外脚本扫描目录
   llm:
     command_provider: ""     # ⌘K / ⌘E 使用的服务；空 = 默认服务
 ```
@@ -806,3 +808,4 @@ AI 候选不会自动入库，使用后也不会：选中候选时右栏提供�
 - 命令目录的装配（扫描、读取 Paste、合并覆盖层）在 `PromptDockCore`，读取器可注入，后台执行；「关闭时零读取」「外发内容」由单元测试断言。
 - 列表行用单击选中 + 时间窗双击判定，不用 `onTapGesture(count: 2)`（单击会延迟约 300ms）。
 - 本机地址（`localhost`、`127.0.0.1`、`::1`）的请求始终不走代理。
+- `settings.commands.extra_shell_files` / `extra_script_dirs`：支持用户添加额外 Shell 配置文件与脚本扫描目录，并对命令源挂载 `FileWatcher` 实现 0.3s 防抖实时热重扫（总开关关闭时自动取消监听）。

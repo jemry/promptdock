@@ -258,4 +258,28 @@ import Testing
         let expectedOutputs: [OutputMode?] = [.copyRaw, .obsidianClip]
         #expect(reparsed.library.prompts.map { $0.output } == expectedOutputs)
     }
+
+
+    @Test func customCommandScanPathsParseAndSerializeCleanly() throws {
+        let yaml = """
+        version: 1
+        settings:
+          commands:
+            scan_zshrc: true
+            scan_scripts: true
+            scan_paste_pinboards: false
+            extra_shell_files: ["~/.zsh/aliases.zsh", "~/.bashrc"]
+            extra_script_dirs: ["~/bin", "~/dev/tools"]
+        prompts: []
+        """
+        let loaded = try PromptLibraryParser.parse(yaml)
+        #expect(loaded.library.settings.commands.extraShellFiles == ["~/.zsh/aliases.zsh", "~/.bashrc"])
+        #expect(loaded.library.settings.commands.extraScriptDirs == ["~/bin", "~/dev/tools"])
+        #expect(!loaded.library.settings.commands.scanPastePinboards)
+
+        let rewritten = try ConfigWriter.update("version: 1\nprompts: []\n", from: PromptLibrary(), to: loaded.library)
+        let reloaded = try PromptLibraryParser.parse(rewritten)
+        #expect(reloaded.library.settings.commands.extraShellFiles == ["~/.zsh/aliases.zsh", "~/.bashrc"])
+        #expect(reloaded.library.settings.commands.extraScriptDirs == ["~/bin", "~/dev/tools"])
+    }
 }

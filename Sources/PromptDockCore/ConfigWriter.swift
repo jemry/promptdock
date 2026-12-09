@@ -184,6 +184,12 @@ public enum ConfigWriter {
         ] where value != def {
             cmds.append((Node(key), Node(value ? "true" : "false")))
         }
+        if !s.commands.extraShellFiles.isEmpty {
+            cmds.append(("extra_shell_files", flowList(s.commands.extraShellFiles)))
+        }
+        if !s.commands.extraScriptDirs.isEmpty {
+            cmds.append(("extra_script_dirs", flowList(s.commands.extraScriptDirs)))
+        }
         if !cmds.isEmpty { pairs.append(("commands", map(cmds))) }
         if s.clipArchive != .default {
             var ca: [(Node, Node)] = []

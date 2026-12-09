@@ -42,6 +42,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 调用历史存储（懒加载，打开失败只记日志不影响主流程）。
     private var historyStore: HistoryStore?
     private var watcher: FileWatcher?
+    private var commandWatchers: [FileWatcher] = []
+    private var watchedCommandKey = ""
     private var hotkeyErrors: [UInt32: String] = [:]
     private var registeredHotkeys: [UInt32: String] = [:]
     /// 设置窗口录制快捷键期间暂停全局快捷键（spec 9.5），否则录不到已注册的组合。
@@ -1010,15 +1012,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let generation = commandCatalogGeneration
         guard settings.enabled else {
             applyCommandCatalog(.empty)
+            armCommandWatchersIfNeeded()
             completion?()
             return
         }
         let commandsFile = Paths.commandsFile
+        let extraShellTargets: [(URL, String)] = settings.extraShellFiles.map { raw in
+            let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+            return (url, VocabularyLocator.display(url))
+        }
+        let extraScriptTargets: [(URL, String)] = settings.extraScriptDirs.map { raw in
+            let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true)
+            return (url, VocabularyLocator.display(url))
+        }
         let sources = CommandCatalogSources(
-            zshrc: { ShellCommandScanner.scanZshrc(at: Paths.zshrcFile) },
+            zshrc: {
+                var items = ShellCommandScanner.scanZshrc(at: Paths.zshrcFile)
+                for (url, label) in extraShellTargets {
+                    items += ShellCommandScanner.scanZshrc(at: url, displayPrefix: label)
+                }
+                return items
+            },
             scripts: {
-                ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
+                var items = ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
                     + ShellCommandScanner.scanScriptsDirectory(at: Paths.localBinDir, displayPrefix: "~/.local/bin")
+                for (url, label) in extraScriptTargets {
+                    items += ShellCommandScanner.scanScriptsDirectory(at: url, displayPrefix: label)
+                }
+                return items
             },
             // 只在内存中读取，不落盘（spec 16.5）
             pinboards: { PastePinboardReader.read() },
@@ -1030,6 +1051,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }.value
             guard let self, generation == self.commandCatalogGeneration else { return }
             self.applyCommandCatalog(catalog)
+            self.armCommandWatchersIfNeeded()
             completion?()
         }
     }
@@ -1044,6 +1066,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let sensitive = catalog.visible.filter(\.sensitive).count
             Log.info("命令目录装配完成：可见 \(catalog.visible.count) 条（凭据 \(sensitive) 条）/ 全量 \(catalog.all.count) 条")
         }
+    }
+
+    /// 自动热重扫监听：commands.yaml、~/.zshrc、脚本目录及用户自定义扫描路径发生变化时 0.3s 防抖重扫。
+    private func armCommandWatchersIfNeeded() {
+        let s = commandSettings
+        guard s.enabled else {
+            if !watchedCommandKey.isEmpty {
+                watchedCommandKey = ""
+                commandWatchers.forEach { $0.cancel() }
+                commandWatchers = []
+            }
+            return
+        }
+        var singleTargets: [URL] = [Paths.commandsFile]
+        if s.scanZshrc {
+            singleTargets.append(Paths.zshrcFile)
+            for raw in s.extraShellFiles {
+                singleTargets.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath))
+            }
+        }
+        if s.scanScripts {
+            singleTargets.append(Paths.scriptsDir)
+            singleTargets.append(Paths.localBinDir)
+            for raw in s.extraScriptDirs {
+                singleTargets.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
+            }
+        }
+        let key = singleTargets.map(\.path).joined(separator: "|")
+        guard key != watchedCommandKey else { return }
+        watchedCommandKey = key
+        commandWatchers.forEach { $0.cancel() }
+        commandWatchers = singleTargets
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .map { target in
+                FileWatcher(file: target, watchParentDir: target == Paths.commandsFile) { [weak self] in
+                    guard let self else { return }
+                    Log.info("检测到命令源变更（\(target.lastPathComponent)），自动热重扫")
+                    self.reloadCommandCatalog { [weak self] in
+                        guard let self else { return }
+                        self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
+                    }
+                }
+            }
     }
 
     /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘↩ 仅复制。
