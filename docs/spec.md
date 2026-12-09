@@ -700,3 +700,12 @@ promot-management/
 2. 每个任务先写测试再实现；全部单测通过后再进入手动验证。
 3. 完成后按第 3 节验收标准逐项实测并截图，用户亲自实测通过后，以 `--no-ff` 合并到 `main`。
 4. commit message 不添加任何 AI 署名或生成标记。
+
+### 16.6 免模型本地划词动作与 Paste 版本探测（2026-12-09 补充）
+
+- **`OutputMode` 本地直出模式**：
+  - `copy_raw`：不调用大模型，直接将当前选区原文写入系统剪贴板、记一次 usage 并收起面板（跨浏览器/任意软件复用同一套划词工作流）。
+  - `obsidian_clip`：不调用大模型，直接将当前选区原文连同来源应用名经 `ClipNoteArchiver` 归档至活跃 Obsidian 库的 `剪藏/划词收集/`（或手动指定的归档目录），并在面板顶部提示落盘路径。
+  - `OutputMode.isLocalAction` 标识免模型本地直出模式；`SettingsWindow` 动作编辑页与 `ConfigWriter` 同步支持读写。
+- **Paste SQLite Schema 版本探测（`PasteSyncStatus`）**：
+  - 同步前校验核心表/列结构与 ZLIB 解码非空率；当 Paste 升级变更库表结构导致解析不兼容时返回 `schemaMismatch = true` 与明确错误提示，避免静默清空本地 `0600` 缓存。
