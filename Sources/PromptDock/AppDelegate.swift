@@ -942,7 +942,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 targetDirectory: directory,
                 split: settings.clipArchive.split)
             model.notice = "已存入笔记：\(VocabularyLocator.display(fileURL))"
-            Log.info("剪藏归档：\(fileURL.path)")
+            // 按主题拆分时文件名含选区前 16 字：日志只记目录和字数（spec 16.8）
+            Log.info("存入笔记：\(VocabularyLocator.display(directory))，原文 \(input.count) 字，结果 \(output.count) 字")
             return true
         } catch {
             model.notice = "存入笔记失败：\(error.localizedDescription)"
@@ -1042,6 +1043,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func commitCommand(_ cmd: CommandItem, sendToTerminal: Bool?) {
         let model = panel.model
         let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        // 多行命令粘贴进终端时前面的行可能被直接执行：只复制，面板保持打开并提示（spec 16.3）
+        if sendToTerminal != nil, resolved.trimmingCharacters(in: .newlines).contains("\n") {
+            PasteService.copy(resolved.trimmingCharacters(in: .newlines))
+            model.notice = "多行命令已复制到剪贴板，请确认后自行粘贴"
+            Log.info("多行命令只复制：\(cmd.id)")
+            recordUsage(commandID: cmd.id, kind: .copy)
+            return
+        }
         panel.hide()
 
         switch sendToTerminal {

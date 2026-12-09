@@ -23,6 +23,8 @@ enum ActionPhase: Equatable {
     case failed(String)
 }
 
+/// 浏览器插件经 promptdock://capture 传入的待收藏内容（spec 8.1，2026-12-04）：
+/// 面板顶部显示确认条，用户确认后才调模型并写入词汇表。
 struct ExternalCapture: Equatable {
     var text: String
     var context: String
@@ -30,6 +32,7 @@ struct ExternalCapture: Equatable {
     var title: String
 }
 
+/// + 按钮弹出的表单 Tab（spec 8.1，2026-12-03）。
 enum FormTab: Equatable {
     case addPrompt
     case manageGroups
@@ -143,6 +146,7 @@ final class PanelModel {
         recompute()
     }
 
+    /// 只在内容真的变化时重排：输入框获得焦点时会把同样的值写回一次，无条件重排会冲掉外部入口的预选（2026-12-07 实测）。
     var query = "" {
         didSet {
             guard !suppressQueryDidSet, query != oldValue else { return }
@@ -452,7 +456,7 @@ final class PanelModel {
         pendingDelete = nil
         pendingCapture = nil
         fallbackActive = false
-        results = []
+        results = []        // 输入回退模式会保留已选动作，重开面板不能沿用上一次的选中项
         selection = 0
 
         switch mode {
@@ -491,6 +495,7 @@ final class PanelModel {
         recompute()
     }
 
+    /// 外部入口指定了动作 id 时预选该条（spec 8.1，2026-12-04）：只选中不执行，↩ 才执行。
     func preselect(promptID: String) {
         if allPrompts.contains(where: { $0.id == promptID && $0.type == .snippet }) {
             domain = .prompts
