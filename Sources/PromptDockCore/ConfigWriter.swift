@@ -172,11 +172,18 @@ public enum ConfigWriter {
         }
         if !schedule.isEmpty { pairs.append(("schedule", map(schedule))) }
         if s.commands != .default {
-            pairs.append(("commands", map([
+            var cmdPairs: [(Node, Node)] = [
                 ("scan_zshrc", Node(s.commands.scanZshrc ? "true" : "false")),
                 ("scan_scripts", Node(s.commands.scanScripts ? "true" : "false")),
                 ("scan_paste_pinboards", Node(s.commands.scanPastePinboards ? "true" : "false")),
-            ])))
+            ]
+            if !s.commands.extraShellFiles.isEmpty {
+                cmdPairs.append(("extra_shell_files", flowList(s.commands.extraShellFiles)))
+            }
+            if !s.commands.extraScriptDirs.isEmpty {
+                cmdPairs.append(("extra_script_dirs", flowList(s.commands.extraScriptDirs)))
+            }
+            pairs.append(("commands", map(cmdPairs)))
         }
         if s.clipArchive != .default {
             var ca: [(Node, Node)] = []

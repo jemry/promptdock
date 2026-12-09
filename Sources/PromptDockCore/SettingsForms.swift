@@ -101,6 +101,8 @@ public struct GeneralForm: Sendable, Equatable {
     public var scanZshrc: Bool
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
+    public var extraShellFiles: String
+    public var extraScriptDirs: String
     public var keepHistory: Bool
 
     public init(_ s: Settings) {
@@ -124,6 +126,8 @@ public struct GeneralForm: Sendable, Equatable {
         scanZshrc = s.commands.scanZshrc
         scanScripts = s.commands.scanScripts
         scanPastePinboards = s.commands.scanPastePinboards
+        extraShellFiles = s.commands.extraShellFiles.joined(separator: ", ")
+        extraScriptDirs = s.commands.extraScriptDirs.joined(separator: ", ")
         keepHistory = s.keepHistory
     }
 
@@ -189,7 +193,21 @@ public struct GeneralForm: Sendable, Equatable {
         s.commands.scanZshrc = scanZshrc
         s.commands.scanScripts = scanScripts
         s.commands.scanPastePinboards = scanPastePinboards
+        s.commands.extraShellFiles = Self.parsePathList(extraShellFiles)
+        s.commands.extraScriptDirs = Self.parsePathList(extraScriptDirs)
         s.keepHistory = keepHistory
+    }
+
+    private static func parsePathList(_ raw: String) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for part in raw.split(whereSeparator: { ",，;；\n".contains($0) }) {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                out.append(trimmed)
+            }
+        }
+        return out
     }
 }
 

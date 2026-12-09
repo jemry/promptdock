@@ -226,6 +226,7 @@ final class SettingsModel {
     var commandQuery = ""
     var commandSourceFilter = "all"
     var commandShowHidden = false
+    var showCustomScanPaths = false
     var cmdRevealSensitive = false
     var pasteSyncStatus: PasteSyncStatus?
     /// 编辑表单草稿（本机无 SwiftUIMacros，不能 @State，统一放模型层）。
@@ -1260,6 +1261,11 @@ private struct CommandsTab: View {
 
                 Spacer()
 
+                let extraCount = model.general.extraShellFiles.split(separator: ",").count
+                    + model.general.extraScriptDirs.split(separator: ",").count
+                GlassActionButton(title: extraCount > 0 ? "⚙ 自定义路径 (\(extraCount))" : "⚙ 自定义路径") {
+                    model.showCustomScanPaths.toggle()
+                }
                 let visibleCount = model.commandRows.filter { !$0.hidden }.count
                 GlassActionButton(title: "↻ 立即重扫 (\(visibleCount)条)") {
                     model.rescanAndSyncCommands()
@@ -1271,6 +1277,42 @@ private struct CommandsTab: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
             .background(Color.white.opacity(0.85))
+
+            if model.showCustomScanPaths {
+                Rectangle().fill(GlassTheme.divider).frame(height: 1)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("额外 Shell 文件：")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(GlassTheme.ink)
+                            .frame(width: 105, alignment: .leading)
+                        TextField("可选，逗号分隔，如 ~/.zsh/aliases.zsh, ~/.bashrc", text: $model.general.extraShellFiles)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                        GlassActionButton(title: "＋ 选择文件…") {
+                            appendPickedPath(chooseDirectories: false)
+                        }
+                    }
+                    HStack(spacing: 8) {
+                        Text("额外脚本目录：")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(GlassTheme.ink)
+                            .frame(width: 105, alignment: .leading)
+                        TextField("可选，逗号分隔，如 ~/bin, ~/work/scripts", text: $model.general.extraScriptDirs)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                        GlassActionButton(title: "＋ 选择目录…") {
+                            appendPickedPath(chooseDirectories: true)
+                        }
+                    }
+                    Text("提示：添加或修改扫描路径后点右下角「保存全局配置 ⌘S」即写入 prompts.yaml 并自动开启文件变更实时热重扫。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(GlassTheme.inkSub)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color.white)
+            }
 
             Rectangle().fill(GlassTheme.divider).frame(height: 1)
 
@@ -1336,6 +1378,26 @@ private struct CommandsTab: View {
                         .background(Color.white)
                 }
             }
+        }
+    }
+
+    private func appendPickedPath(chooseDirectories: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = chooseDirectories
+        panel.canChooseFiles = !chooseDirectories
+        panel.allowsMultipleSelection = true
+        panel.showsHiddenFiles = true
+        panel.prompt = "添加"
+        panel.message = chooseDirectories ? "选择要自动扫描可执行脚本的目录" : "选择要扫描 alias / 函数的 Shell 配置文件"
+        guard panel.runModal() == .OK else { return }
+        let picked = panel.urls.map { VocabularyLocator.display($0) }
+        guard !picked.isEmpty else { return }
+        if chooseDirectories {
+            let cur = model.general.extraScriptDirs.trimmingCharacters(in: .whitespacesAndNewlines)
+            model.general.extraScriptDirs = ([cur] + picked).filter { !$0.isEmpty }.joined(separator: ", ")
+        } else {
+            let cur = model.general.extraShellFiles.trimmingCharacters(in: .whitespacesAndNewlines)
+            model.general.extraShellFiles = ([cur] + picked).filter { !$0.isEmpty }.joined(separator: ", ")
         }
     }
 
