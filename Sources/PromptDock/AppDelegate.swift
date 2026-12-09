@@ -1094,7 +1094,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = state.library.settings
         do {
             let target = try CommandAIService.resolveCommandTarget(settings: settings)
-            let (system, user) = CommandAIService.buildSuggestPrompts(query: query, catalog: commandCatalog)
+            let (system, user) = CommandAIService.buildSuggestPrompts(query: query)
             let rendered = RenderedAction(system: system, userMessage: user, output: .show)
             let request = try LLMRequestBuilder.build(
                 rendered, target: target,
@@ -1141,11 +1141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         let resolved = model.selectedResolvedCommand ?? cmd.cmd
-        switch CommandAIService.planExplain(commandText: resolved, catalog: commandCatalog) {
-        case .blockedLocalSensitive(let note):
+        switch CommandAIService.planExplain(item: cmd, resolvedText: resolved) {
+        case .local(let note):
             model.explainCard = note
-            Log.info("命令解释：\(cmd.id) 命中敏感凭据，仅展示本地注释")
-        case .llmRequest(let system, let user):
+            Log.info("命令解释：\(cmd.id) 只在本地显示，未发请求")
+        case .request(let system, let user):
             guard !model.isExplaining else { return }
             let settings = state.library.settings
             do {

@@ -10,20 +10,15 @@ public enum CommandAIService {
         return LLMTarget(provider: provider, model: provider.model)
     }
 
-    public static func buildSuggestPrompts(query: String, catalog: [CommandItem]) -> (system: String, user: String) {
-        // 硬红线：严禁把 sensitive == true 的凭据项拼进发往大模型的上下文
-        let safeCatalog = catalog.filter { !$0.sensitive && !$0.hidden }.prefix(140)
-        let summaryLines = safeCatalog.map { "- `\($0.cmd)`：\($0.title)（\(String($0.desc.prefix(40)))）" }
-            .joined(separator: "\n")
-
+    /// ⌘K（spec 16.6）：只发送搜索框中的文字，不附带任何本机命令。
+    public static func buildSuggestPrompts(query: String) -> (system: String, user: String) {
         let system = """
-        你是 macOS (Apple Silicon, zsh) 命令行专家。用户希望通过自然语言描述找到或生成终端命令。
-        如果用户的意图可以由下面【用户本机已有命令】直接解决，请优先排在第 1 条原样推荐它；否则生成简洁、安全、兼容 macOS BSD/zsh 的命令，可变参数用 `<param>` 占位。
+        你是 macOS (Apple Silicon, zsh) 命令行专家。根据用户的自然语言描述，生成简洁、安全、兼容 macOS BSD/zsh 的命令，可变参数用 `<param>` 占位。
         只输出严格合法的 JSON 数组（1~3 项），不要任何额外解释或代码块以外的文字，每项格式：
         [{"title":"中文短标题(≤16字)","cmd":"shell命令","desc":"一句话用途","explain":"逐参数简明解释","warn":false}]
+        会删除、覆盖、强制终止或提权的命令，warn 必须为 true。
         """
-        let user = "【用户本机已有命令摘要】\n\(summaryLines)\n\n【用户自然语言意图】\n\(query)"
-        return (system, user)
+        return (system, query)
     }
 
     public static func parseSuggestedCandidates(rawOutput: String, query: String) throws -> [CommandItem] {
@@ -42,9 +37,8 @@ public enum CommandAIService {
             let title = ((obj["title"] as? String) ?? String(cmd.prefix(20))).trimmingCharacters(in: .whitespacesAndNewlines)
             let desc = ((obj["desc"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let explain = ((obj["explain"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let dangerFlag = (obj["warn"] as? Bool) ?? false
-            let dangerWords = ["rm -rf", "kill -9", "reset --hard", "bootout", "mkfs"]
-            let isWarn = dangerFlag || dangerWords.contains(where: { cmd.contains($0) })
+            // 模型的 warn 与本地规则取并集（spec 16.6）
+            let isWarn = ((obj["warn"] as? Bool) ?? false) || CommandDanger.isDangerous(cmd)
             out.append(CommandItem(
                 id: "ai:\(ts):\(idx)",
                 sourceKind: .aiCandidate,
@@ -67,20 +61,25 @@ public enum CommandAIService {
         return out
     }
 
-    /// 若命中本地敏感凭据条目，直接返回本地保护提示（绝不发起外部 LLM 请求）；否则构造命令拆解 Prompt。
+    /// ⌘E 的处理方式（spec 16.6）。
     public enum ExplainPlan: Sendable, Equatable {
-        case blockedLocalSensitive(String)
-        case llmRequest(system: String, user: String)
+        /// 不发请求，在本地显示这段说明。
+        case local(String)
+        case request(system: String, user: String)
     }
 
-    public static func planExplain(commandText: String, catalog: [CommandItem]) -> ExplainPlan {
-        let c = commandText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let sens = catalog.first(where: { $0.sensitive && $0.cmd.trimmingCharacters(in: .whitespacesAndNewlines) == c }) {
-            let localNote = "🔒 本地敏感凭据保护（已拦截外发大模型）：\n• 用途：\(sens.desc)\n\(sens.comment)".trimmingCharacters(in: .whitespacesAndNewlines)
-            return .blockedLocalSensitive(localNote)
+    /// 按条目来源决定是否外发，不按命令文本匹配（填参后的文本与目录不一致也不会绕过）。
+    /// - Parameter resolvedText: 填好参数后的命令文本；只有普通命令会被发送，且只发送这段文本。
+    public static func planExplain(item: CommandItem, resolvedText: String) -> ExplainPlan {
+        if item.sensitive || item.sourceKind == .pinboard {
+            let lines = ["🔒 Paste 看板与凭据条目只在本机显示，不发送给模型", item.desc, item.comment]
+            return .local(lines.filter { !$0.isEmpty }.joined(separator: "\n"))
         }
-        let matched = catalog.first { !$0.sensitive && ($0.cmd == c || $0.cmd.split(separator: " ").first == c.split(separator: " ").first) }
-        let hint = matched.map { "\n（本机配置说明：\($0.title) — \($0.desc)，来源 \($0.sourceLabel)）" } ?? ""
+        if item.sourceKind == .autoZshrc {
+            // 模型不认识本机的别名和函数，发了也没有意义
+            let lines = ["📄 本机定义（未发送给模型）", item.title, item.desc, item.comment]
+            return .local(lines.filter { !$0.isEmpty }.joined(separator: "\n"))
+        }
         let system = """
         你是 macOS zsh 命令行拆解助手。请用简明清晰的中文要点拆解用户给出的命令：
         1. 一句话总作用；
@@ -88,7 +87,8 @@ public enum CommandAIService {
         3. 最后一行标明安全等级（`✅ 只读安全` 或 `⚠️ 会修改状态/文件，请核对参数后执行`）。
         控制在 150 字以内，不要寒暄。
         """
-        return .llmRequest(system: system, user: "请拆解命令：\n`\(c)`\(hint)")
+        let text = resolvedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return .request(system: system, user: "请拆解命令：\n`\(text)`")
     }
 
     /// 测速与连通性验证（供「设置 -> 模型服务 -> ⚡ 测试连通性」调用）。
@@ -119,5 +119,57 @@ public enum CommandAIService {
         }
         let ms = firstLatencyMs ?? max(1, Int(Date().timeIntervalSince(start) * 1000))
         return (ms, collected.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+/// 危险命令识别（spec 16.6）：按命令分段（`|` `;` `&&` `||` 换行）逐段检查首个命令词。
+public enum CommandDanger {
+    private static let pipeToShell = try! NSRegularExpression(
+        pattern: #"\b(curl|wget)\b[^|;&\n]*\|\s*(sudo\s+)?(sh|bash|zsh)\b"#)
+    private static let redirectToDevice = try! NSRegularExpression(pattern: #">\s*/dev/(?!null\b)"#)
+
+    public static func isDangerous(_ command: String) -> Bool {
+        let range = NSRange(command.startIndex..., in: command)
+        if pipeToShell.firstMatch(in: command, range: range) != nil { return true }
+        if redirectToDevice.firstMatch(in: command, range: range) != nil { return true }
+        return segments(command).contains(where: isDangerousSegment)
+    }
+
+    private static func segments(_ command: String) -> [[String]] {
+        var parts = [command]
+        for separator in ["&&", "||", "|", ";", "\n"] {
+            parts = parts.flatMap { $0.components(separatedBy: separator) }
+        }
+        return parts.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }.filter { !$0.isEmpty }
+    }
+
+    private static func isDangerousSegment(_ tokens: [String]) -> Bool {
+        guard let first = tokens.first else { return false }
+        let args = Array(tokens.dropFirst())
+        let shortFlags = Set(args.filter { $0.hasPrefix("-") && !$0.hasPrefix("--") }.flatMap { $0.dropFirst() })
+        switch first {
+        case "sudo", "dd", "killall":
+            return true
+        case "rm":
+            let recursive = shortFlags.contains("r") || shortFlags.contains("R") || args.contains("--recursive")
+            let force = shortFlags.contains("f") || args.contains("--force")
+            return recursive && force
+        case "kill":
+            return args.contains { ["-9", "-KILL", "-SIGKILL"].contains($0) }
+        case "diskutil":
+            return args.first?.lowercased().hasPrefix("erase") == true
+        case "launchctl":
+            return ["bootout", "unload", "remove"].contains(args.first ?? "")
+        case "chmod", "chown":
+            return shortFlags.contains("R")
+        case "git":
+            guard let sub = args.first else { return false }
+            if sub == "reset" { return args.contains("--hard") }
+            if sub == "push" { return args.contains { $0 == "-f" || $0.hasPrefix("--force") } }
+            if sub == "clean" { return shortFlags.contains("f") }
+            return false
+        default:
+            return first.hasPrefix("mkfs")
+        }
     }
 }

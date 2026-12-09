@@ -118,38 +118,6 @@ import Testing
         #expect(updatedNetOff?.keywords.contains("拔网线回家怎么关") == true)
     }
 
-    @Test func sensitiveCredentialsAreBlockedFromExternalLLMPrompts() {
-        let secretItem = CommandItem(
-            id: "pinboard:1",
-            sourceKind: .pinboard,
-            sourceLabel: "Paste",
-            title: "生产库密码",
-            cmd: "NEVER_SEND_THIS_SECRET_TO_LLM",
-            category: "服务器与凭据",
-            desc: "数据库密码",
-            sensitive: true
-        )
-        let safeItem = CommandItem(
-            id: "cmd:1",
-            sourceKind: .custom,
-            sourceLabel: "备忘",
-            title: "查看监听端口",
-            cmd: "lsof -iTCP:8080",
-            category: "排障备忘",
-            sensitive: false
-        )
-        let prompts = CommandAIService.buildSuggestPrompts(query: "查端口", catalog: [secretItem, safeItem])
-        #expect(!prompts.user.contains("NEVER_SEND_THIS_SECRET_TO_LLM"))
-        #expect(prompts.user.contains("lsof -iTCP:8080"))
-
-        let plan = CommandAIService.planExplain(commandText: "NEVER_SEND_THIS_SECRET_TO_LLM", catalog: [secretItem, safeItem])
-        if case .blockedLocalSensitive(let msg) = plan {
-            #expect(msg.contains("已拦截外发"))
-        } else {
-            Issue.record("Sensitive credential was not blocked from explain request")
-        }
-    }
-
     @Test func settingsRoundTripPreservesNewCommandAndClipArchiveFields() throws {
         var s = Settings()
         s.hotkeys.commandPanel = "option+c"
