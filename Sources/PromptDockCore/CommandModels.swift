@@ -238,15 +238,31 @@ public enum CommandParameterParser {
         return out
     }
 
+    /// 按与提取相同的模式替换（`{{ name }}` 带空格、`{{name:默认值}}` 都能识别）。
+    /// 取值顺序：用户填写 → 参数默认值（含覆盖层改过的默认值）→ 保留为 `<name>`。
     public static func resolve(_ template: String, params: [CommandParam], values: [String: String]) -> String {
         guard !params.isEmpty else { return template }
+        let byName = Dictionary(params.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        func effective(_ name: String) -> String? {
+            guard let p = byName[name] else { return nil }
+            let userVal = values[name]?.trimmingCharacters(in: .whitespaces) ?? ""
+            if !userVal.isEmpty { return userVal }
+            return p.defaultValue.isEmpty ? "<\(name)>" : p.defaultValue
+        }
         var result = template
-        for p in params {
-            let userVal = values[p.name]?.trimmingCharacters(in: .whitespaces) ?? ""
-            let effective = userVal.isEmpty ? (p.defaultValue.isEmpty ? "<\(p.name)>" : p.defaultValue) : userVal
-            result = result.replacingOccurrences(of: "<\(p.name)>", with: effective)
-            result = result.replacingOccurrences(of: "{{\(p.name)}}", with: effective)
-            result = result.replacingOccurrences(of: "{{\(p.name):\(p.defaultValue)}}", with: effective)
+        for regex in [braceRegex, angleRegex] {
+            let ns = result as NSString
+            var out = ""
+            var cursor = 0
+            for m in regex.matches(in: result, range: NSRange(location: 0, length: ns.length)) {
+                let name = ns.substring(with: m.range(at: 1))
+                guard let value = effective(name) else { continue }
+                out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                out += value
+                cursor = m.range.location + m.range.length
+            }
+            out += ns.substring(from: cursor)
+            result = out
         }
         return result
     }

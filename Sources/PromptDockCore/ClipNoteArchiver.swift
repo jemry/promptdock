@@ -1,11 +1,18 @@
 import Foundation
 
+public struct ClipNoteArchiverError: Error, Equatable, CustomStringConvertible {
+    public var message: String
+    public init(_ message: String) { self.message = message }
+    public var description: String { message }
+}
+
 /// 将划词原文与 AI 处理结果归档写入 Markdown 笔记目录（默认自动关联活跃 Obsidian 库的 `剪藏/划词收集/`）。
 public enum ClipNoteArchiver {
     public static func defaultSubfolder(inVault vaultURL: URL) -> URL {
         vaultURL.appendingPathComponent("剪藏/划词收集", isDirectory: true)
     }
 
+    @discardableResult
     public static func archive(
         text: String,
         result: String?,
@@ -50,8 +57,14 @@ public enum ClipNoteArchiver {
         }
 
         if fm.fileExists(atPath: fileURL.path) {
-            let existing = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
-            try (existing + entry).write(to: fileURL, atomically: true, encoding: .utf8)
+            // 读不了（如不是 UTF-8）就报错，绝不当作空文件整体重写（spec 16.8）；能读就只追加
+            guard (try? String(contentsOf: fileURL, encoding: .utf8)) != nil else {
+                throw ClipNoteArchiverError("笔记文件无法读取（不是 UTF-8 文本？），为避免覆盖已停止写入：\(fileURL.lastPathComponent)")
+            }
+            let handle = try FileHandle(forWritingTo: fileURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(entry.utf8))
         } else {
             let header = "---\ntitle: \(fileName.replacingOccurrences(of: ".md", with: ""))\ncreated: \(yyyy)-\(mm)-\(dd)\ntags: [划词收集, PromptDock]\n---\n"
             try (header + entry).write(to: fileURL, atomically: true, encoding: .utf8)

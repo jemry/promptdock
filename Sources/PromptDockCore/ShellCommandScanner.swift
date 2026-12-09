@@ -247,9 +247,10 @@ public enum ShellCommandScanner {
             if skipExts.contains(ext) { continue }
             let executable = fm.isExecutableFile(atPath: entry.path) || ["sh", "py", "zsh"].contains(ext)
             guard executable else { continue }
-            // 跳过二进制 Mach-O，仅提取文本脚本注释
+            // 只读文件头：跳过 Mach-O 等二进制；截断处可能落在多字节字符中间，用容错解码
             guard let headData = try? FileHandle(forReadingFrom: entry).read(upToCount: 4096),
-                  let text = String(data: headData, encoding: .utf8) else { continue }
+                  !isBinary(headData) else { continue }
+            let text = String(decoding: headData, as: UTF8.self)
 
             var headerComments: [String] = []
             for (idx, ln) in text.components(separatedBy: .newlines).prefix(24).enumerated() {
@@ -309,6 +310,16 @@ public enum ShellCommandScanner {
             }
         }
         return items
+    }
+
+    private static let machOMagics: Set<UInt32> = [0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA]
+
+    static func isBinary(_ head: Data) -> Bool {
+        if head.count >= 4 {
+            let magic = head.prefix(4).reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+            if machOMagics.contains(magic) { return true }
+        }
+        return head.contains(0)
     }
 
     /// 按命令文本合并 `.zshrc` 与 `README.md` 的同命令条目，消除重复展示。
