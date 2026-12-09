@@ -1716,6 +1716,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.reload()
                 self.rebuildWatcher()
+                // 设置窗口里的数据还是旧目录的：按新目录重新打开，避免之后保存被冲突检测拒绝
+                self.presentSettings(tab: .general, promptID: nil)
             })
     }
 

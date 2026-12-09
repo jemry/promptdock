@@ -38,6 +38,7 @@ final class SettingsWindowController {
         model.onCopyHistory = onCopyHistory
         model.onClearHistory = onClearHistory
         model.onConfigDirChanged = onConfigDirChanged
+        model.refreshAutoLocations()
         currentModel = model
         let host = NSHostingController(rootView: SettingsView(model: model))
         if let window {
@@ -96,6 +97,15 @@ final class SettingsModel {
     var promptSelection: PromptRow.ID?
     var promptQuery = ""
     private var base: PromptLibrary
+    /// 自动定位的目录：打开窗口时查找一次，避免每次刷新界面都读 Obsidian 配置。
+    var autoClipArchiveDir: URL?
+    var autoVocabularyDir: URL = VocabularyLocator.directory(for: VocabularySettings())
+
+    func refreshAutoLocations() {
+        autoClipArchiveDir = ObsidianVaultLocator.locate().map { ClipNoteArchiver.defaultSubfolder(inVault: $0) }
+        autoVocabularyDir = VocabularyLocator.directory(for: VocabularySettings())
+    }
+
     /// 已保存的终端命令总开关（spec 16.2）：关闭时隐藏「终端命令与看板」页签与命令专用服务。
     var savedCommandsEnabled: Bool { base.settings.commands.enabled }
     var onSave: ((PromptLibrary, PromptLibrary) -> String?)?
@@ -330,7 +340,22 @@ final class SettingsModel {
         return seen
     }
 
+    /// 当前命令的编辑草稿与条目不一致（spec 16.7）。
+    var commandDraftIsDirty: Bool {
+        guard let i = selectedCommandIndex else { return false }
+        let c = commandRows[i]
+        return cmdTitle != c.title || (!cmdIsPinboard && cmdText != c.cmd) || cmdCategory != c.category
+            || cmdKeywords != c.keywords.joined(separator: " ") || cmdDesc != c.desc
+            || cmdComment != c.comment || cmdHidden != c.hidden
+    }
+
+    /// 切换条目前自动保存当前草稿（spec 16.7）；保存失败则停留在当前条目。
     func selectCommand(_ id: String) {
+        guard id != commandSelection else { return }
+        if commandDraftIsDirty {
+            saveCommandEdit()
+            if isError { return }
+        }
         commandSelection = id
         syncCommandDraft()
     }
@@ -399,7 +424,7 @@ final class SettingsModel {
             return
         }
         commandRows[i] = updated
-        show("命令已保存并生效", error: false)
+        show("已保存「\(updated.title)」", error: false)
     }
 
     func deleteSelectedCommand() {
@@ -439,8 +464,11 @@ final class SettingsModel {
             do {
                 // 设置窗口是可交互窗口，readAPIKey 触发的钥匙串授权框可正常输入
                 let key = KeychainStore.readAPIKey(provider: form.name)
+                // 用表单里当前填写的代理（可能还没保存）；表单有误时退回已保存的设置
+                var draft = base.settings
+                let proxy = (try? general.apply(to: &draft)) != nil ? draft.network.proxy : base.settings.network.proxy
                 let (ms, sample) = try await CommandAIService.pingProvider(
-                    provider: provider, apiKey: key, proxy: base.settings.network.proxy)
+                    provider: provider, apiKey: key, proxy: proxy)
                 let total = Int(Date().timeIntervalSince(started) * 1000)
                 pingStatus = "⚡ 连通成功 · 首包 \(ms)ms / 总耗时 \(total)ms · 响应「\(sample.prefix(24))」"
             } catch {
@@ -526,6 +554,13 @@ final class SettingsModel {
     // MARK: 保存
 
     func save() {
+        // 命令页的 ⌘S 先保存当前命令（spec 16.7）
+        var savedCommand = false
+        if tab == .commands, commandDraftIsDirty {
+            saveCommandEdit()
+            if isError { return }
+            savedCommand = true
+        }
         var target = base
         do {
             try general.apply(to: &target.settings)
@@ -536,7 +571,7 @@ final class SettingsModel {
             return
         }
         guard target != base else {
-            show("没有改动", error: false)
+            if !savedCommand { show("没有改动", error: false) }
             return
         }
         if let failure = onSave?(base, target) {
@@ -618,7 +653,7 @@ struct SettingsView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(model.isError ? Color.red : GlassTheme.emeraldDark)
                 } else {
-                    Text("修改后点「保存全局配置」写入 prompts.yaml（自动保留 .bak 备份）")
+                    Text("修改后点「保存全局配置」写入 prompts.yaml，原文件备份为 prompts.yaml.bak")
                         .font(.system(size: 11.5))
                         .foregroundStyle(GlassTheme.inkSub)
                 }
@@ -705,18 +740,39 @@ private struct GeneralTab: View {
                     }
                     cardDivider
                     cardRow(
-                        title: "剪贴板无痕恢复与网络代理",
-                        subtitle: "上屏后延迟恢复原剪贴板内容；localhost / 127.0.0.1 请求始终强制免代理直连"
+                        title: "粘贴后恢复原剪贴板",
+                        subtitle: "粘贴完成后按设定的延迟恢复原剪贴板内容"
                     ) {
                         HStack(spacing: 10) {
-                            Toggle("恢复剪贴板 (\(model.general.restoreDelayMs)ms)", isOn: $model.general.restoreClipboard)
+                            Toggle("开启", isOn: $model.general.restoreClipboard)
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 12))
-                            TextField("HTTP 代理（可选，如 http://127.0.0.1:7890）", text: $model.general.proxy)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
-                                .frame(width: 240)
+                            Stepper(value: $model.general.restoreDelayMs, in: 0...5000, step: 100) {
+                                Text("延迟 \(model.general.restoreDelayMs) 毫秒").font(.system(size: 12))
+                            }
+                            .disabled(!model.general.restoreClipboard)
                         }
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "HTTP 代理",
+                        subtitle: "留空跟随系统代理；localhost / 127.0.0.1 的请求始终直连"
+                    ) {
+                        TextField("例如 http://127.0.0.1:7890", text: $model.general.proxy)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+                            .frame(width: 240)
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "Anthropic 默认 effort",
+                        subtitle: "仅对 Anthropic 官方接口生效；单个服务可在「模型服务」页覆盖"
+                    ) {
+                        Picker("", selection: $model.general.effort) {
+                            ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
                     }
                 }
 
@@ -807,65 +863,112 @@ private struct GeneralTab: View {
                     }
                 }
 
-                // 3. 收藏笔记归档路由与日程设置
-                sectionHeader("收藏笔记归档路由（自动关联活跃 Obsidian 笔记库）与日程偏好")
+                // 3. 笔记归档、词汇表与日程
+                sectionHeader("笔记归档")
                 SettingsWhiteCard {
                     let configuredClip = !model.general.clipArchiveDir.trimmingCharacters(in: .whitespaces).isEmpty
-                    let autoVaultDir = ObsidianVaultLocator.locate().map { ClipNoteArchiver.defaultSubfolder(inVault: $0) }
                     let effectiveClipDir = configuredClip
                         ? URL(fileURLWithPath: (model.general.clipArchiveDir as NSString).expandingTildeInPath)
-                        : autoVaultDir
-
+                        : model.autoClipArchiveDir
                     cardRow(
-                        title: "笔记归档目标文件夹（结果页点「📑 存入 Obsidian 笔记」写入此处）",
+                        title: "归档目录",
                         subtitle: configuredClip
-                            ? "手动指定目录：\(model.general.clipArchiveDir)"
-                            : (autoVaultDir.map { "已通过 obsidian.json 自动关联活跃库：\(VocabularyLocator.display($0))" } ?? "未探测到 Obsidian 库，请点右侧按钮指定文件夹")
+                            ? "手动指定：\(model.general.clipArchiveDir)"
+                            : (model.autoClipArchiveDir.map { "自动：\(VocabularyLocator.display($0))" } ?? "未找到 Obsidian 库，请指定目录")
                     ) {
                         HStack(spacing: 6) {
-                            GlassActionButton(title: "选择其它目录…") { chooseClipArchiveDir() }
+                            GlassActionButton(title: "选择…") { chooseClipArchiveDir() }
                             if configuredClip {
-                                GlassActionButton(title: "恢复自动") { model.general.clipArchiveDir = "" }
+                                GlassActionButton(title: "自动") { model.general.clipArchiveDir = "" }
                             }
                             if let target = effectiveClipDir {
                                 GlassActionButton(title: "📁") {
                                     try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
                                     NSWorkspace.shared.open(target)
                                 }
+                                .help("在 Finder 中显示")
                             }
                         }
                     }
                     cardDivider
                     cardRow(
-                        title: "Markdown 笔记拆分与组织方式",
-                        subtitle: "包含归档时间、来源宿主应用、选中原文与 AI 处理结果"
+                        title: "文件拆分",
+                        subtitle: "「存入笔记」与 obsidian_clip 动作写入的 Markdown 如何分文件"
                     ) {
                         Picker("", selection: $model.general.clipArchiveSplit) {
-                            Text("按主题智能归档（同月同主题追加）").tag(ClipArchiveSplit.topic)
-                            Text("按月份拆分（YYYY-MM.md）").tag(ClipArchiveSplit.month)
-                            Text("按日期拆分（YYYY-MM-DD.md）").tag(ClipArchiveSplit.day)
-                            Text("单条独立新建 Markdown 文件").tag(ClipArchiveSplit.single)
+                            Text("按主题（同月同主题追加）").tag(ClipArchiveSplit.topic)
+                            Text("按月").tag(ClipArchiveSplit.month)
+                            Text("按天").tag(ClipArchiveSplit.day)
+                            Text("每条一个文件").tag(ClipArchiveSplit.single)
                         }
                         .labelsHidden()
-                        .frame(width: 245)
+                        .frame(width: 220)
                     }
-                    cardDivider
+                }
+
+                sectionHeader("词汇收藏")
+                SettingsWhiteCard {
                     let configuredVocab = !model.general.vocabularyDir.trimmingCharacters(in: .whitespaces).isEmpty
-                    let vocabDir: URL = {
-                        var vs = VocabularySettings()
-                        vs.dir = configuredVocab ? model.general.vocabularyDir : nil
-                        vs.split = model.general.vocabularySplit
-                        return VocabularyLocator.directory(for: vs)
-                    }()
+                    let vocabDir = configuredVocab
+                        ? VocabularyLocator.directory(for: { var v = VocabularySettings(); v.dir = model.general.vocabularyDir; return v }())
+                        : model.autoVocabularyDir
                     cardRow(
-                        title: "英语生词本归档目录与默认日程时长",
-                        subtitle: "生词本：\(VocabularyLocator.display(vocabDir)) · 日程默认时长 \(model.general.scheduleDuration) 分钟"
+                        title: "保存位置",
+                        subtitle: configuredVocab ? VocabularyLocator.display(vocabDir)
+                            : "自动：\(VocabularyLocator.display(vocabDir))（优先 Obsidian 当前仓库下的「词汇表」，没有则用 ~/Documents/PromptDock/词汇表）"
                     ) {
                         HStack(spacing: 6) {
-                            GlassActionButton(title: "生词本目录…") { chooseVocabularyDir() }
-                            Stepper("", value: $model.general.scheduleDuration, in: 5...240, step: 5)
-                                .labelsHidden()
+                            GlassActionButton(title: "选择…") { chooseVocabularyDir() }
+                            GlassActionButton(title: "自动") { model.general.vocabularyDir = "" }
+                                .disabled(!configuredVocab)
+                            GlassActionButton(title: "📁") {
+                                try? FileManager.default.createDirectory(at: vocabDir, withIntermediateDirectories: true)
+                                NSWorkspace.shared.open(vocabDir)
+                            }
+                            .help("在 Finder 中显示")
                         }
+                    }
+                    cardDivider
+                    cardRow(title: "文件拆分", subtitle: "⭐ 收藏的词条以 Markdown 写入该目录") {
+                        Picker("", selection: $model.general.vocabularySplit) {
+                            Text("不拆分").tag(VocabularySplit.none)
+                            Text("按月").tag(VocabularySplit.month)
+                            Text("按天").tag(VocabularySplit.day)
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+                }
+
+                sectionHeader("日程")
+                SettingsWhiteCard {
+                    cardRow(title: "默认日历", subtitle: "需与「日历」应用里的名字一致，找不到时用系统默认") {
+                        TextField("留空用系统默认日历", text: $model.general.scheduleCalendar)
+                            .textFieldStyle(.roundedBorder).font(.system(size: 12)).frame(width: 200)
+                    }
+                    cardDivider
+                    cardRow(title: "默认提醒事项清单", subtitle: "待办写入的清单") {
+                        TextField("留空用系统默认清单", text: $model.general.scheduleReminderList)
+                            .textFieldStyle(.roundedBorder).font(.system(size: 12)).frame(width: 200)
+                    }
+                    cardDivider
+                    cardRow(title: "默认时长", subtitle: "模型没有给出结束时间时使用") {
+                        Stepper(value: $model.general.scheduleDuration, in: 5...1440, step: 5) {
+                            Text("\(model.general.scheduleDuration) 分钟").font(.system(size: 12))
+                        }
+                    }
+                    cardDivider
+                    cardRow(title: "日程提醒", subtitle: "给动作设置「结果：日程 / 待办」后，确认卡上按 ↩ 写入系统日历或提醒事项") {
+                        Picker("", selection: $model.general.scheduleAlert) {
+                            Text("不提醒").tag(ScheduleSettings.noAlert)
+                            Text("准时").tag(0)
+                            ForEach([5, 10, 15, 30, 60], id: \.self) { Text("提前 \($0) 分钟").tag($0) }
+                            if ![ScheduleSettings.noAlert, 0, 5, 10, 15, 30, 60].contains(model.general.scheduleAlert) {
+                                Text("提前 \(model.general.scheduleAlert) 分钟").tag(model.general.scheduleAlert)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 140)
                     }
                 }
             }
@@ -1001,7 +1104,7 @@ private struct ProvidersTab: View {
                     GlassActionButton(title: "＋ 新增通道") {
                         model.addProvider()
                     }
-                    if model.selection != nil && model.rows.count > 1 {
+                    if model.selection != nil {
                         GlassActionButton(title: "删除", danger: true) {
                             model.removeSelected()
                         }
@@ -1223,7 +1326,22 @@ private struct ProviderDetailPane: View {
                     }
                 }
 
-                fieldBox("附加请求参数 extra_body（如智谱 GLM 填 {\"thinking\": {\"type\": \"disabled\"}} 实现 200ms 秒回）") {
+                HStack(spacing: 12) {
+                    fieldBox("max_tokens（可选）") {
+                        TextField("留空使用默认值", text: form.maxTokens)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12.5, design: .monospaced))
+                    }
+                    fieldBox("effort（可选）") {
+                        Picker("", selection: form.effort) {
+                            Text("跟随通用设置").tag("")
+                            ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                        }
+                        .labelsHidden()
+                    }
+                }
+
+                fieldBox("附加请求参数 extra_body（JSON 对象，合并进请求体；如 DeepSeek 关闭思考 {\"thinking\": {\"type\": \"disabled\"}}，Ollama 关闭思考 {\"reasoning_effort\": \"none\"}）") {
                     TextEditor(text: form.extraBody)
                         .font(.system(size: 12, design: .monospaced))
                         .frame(height: 64)
@@ -1735,12 +1853,18 @@ private struct PromptDetailPane: View {
                         }
                     }
                     pField("类型") {
-                        Picker("", selection: form.type) {
-                            Text("✦ 提示词片段").tag(PromptType.snippet)
-                            Text("⚡ 划词动作").tag(PromptType.action)
+                        if row.form.type == .script {
+                            Text("脚本（暂不支持在此编辑类型）")
+                                .font(.system(size: 12.5))
+                                .padding(.vertical, 5)
+                        } else {
+                            Picker("", selection: form.type) {
+                                Text("✦ 提示词片段").tag(PromptType.snippet)
+                                Text("⚡ 划词动作").tag(PromptType.action)
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.segmented)
                         }
-                        .labelsHidden()
-                        .pickerStyle(.segmented)
                     }
                 }
 
@@ -1750,6 +1874,9 @@ private struct PromptDetailPane: View {
                             Picker("", selection: form.provider) {
                                 Text("跟随全局默认 (\(model.defaultProvider))").tag("")
                                 ForEach(model.providerNames, id: \.self) { Text($0).tag($0) }
+                                if !row.form.provider.isEmpty, !model.providerNames.contains(row.form.provider) {
+                                    Text("\(row.form.provider)（不存在）").tag(row.form.provider)
+                                }
                             }
                             .labelsHidden()
                         }
@@ -1770,22 +1897,63 @@ private struct PromptDetailPane: View {
                             .labelsHidden()
                         }
                     }
-                } else {
-                    HStack(spacing: 12) {
-                        pField("所属分组") {
-                            TextField("留空归入「常用」", text: form.group)
+                }
+
+                // 分组/分类（spec 9.7）：右侧下拉选已有项，也可直接输入新名字
+                HStack(spacing: 12) {
+                    pField("分组") {
+                        HStack(spacing: 4) {
+                            TextField("留空归入「常用」，可直接输入新组名", text: form.group)
                                 .textFieldStyle(.roundedBorder)
+                            Menu {
+                                Button("常用（不分组）") {
+                                    form.wrappedValue.group = ""
+                                    form.wrappedValue.category = ""
+                                }
+                                if !model.groupOptions.isEmpty { Divider() }
+                                ForEach(model.groupOptions, id: \.self) { name in
+                                    Button(name) {
+                                        // 换组时原分类不在新组里就清掉，避免带着旧分类过去
+                                        if name != row.form.group,
+                                           !model.categoryOptions(in: name).contains(row.form.category) {
+                                            form.wrappedValue.category = ""
+                                        }
+                                        form.wrappedValue.group = name
+                                    }
+                                }
+                            } label: { Image(systemName: "chevron.up.chevron.down") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .help("选择已有分组")
                         }
-                        pField("子分类") {
-                            TextField("可选子分类", text: form.category)
+                    }
+                    let categories = model.categoryOptions(in: row.form.group)
+                    pField("分类") {
+                        HStack(spacing: 4) {
+                            TextField("组内二级分类，可选；分组为空时忽略", text: form.category)
                                 .textFieldStyle(.roundedBorder)
+                            Menu {
+                                Button("不分类") { form.wrappedValue.category = "" }
+                                if !categories.isEmpty { Divider() }
+                                ForEach(categories, id: \.self) { name in
+                                    Button(name) { form.wrappedValue.category = name }
+                                }
+                            } label: { Image(systemName: "chevron.up.chevron.down") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .help("选择该分组下已有分类")
+                                .disabled(row.form.group.trimmingCharacters(in: .whitespaces).isEmpty)
                         }
                     }
                 }
 
-                pField("搜索关键词（逗号分隔，支持拼音首字母检索）") {
-                    TextField("如 fy, 翻译, 精译", text: form.keywords)
-                        .textFieldStyle(.roundedBorder)
+                HStack(spacing: 12) {
+                    pField("关键词（逗号分隔，支持拼音首字母检索）") {
+                        TextField("如 fy, 翻译", text: form.keywords)
+                            .textFieldStyle(.roundedBorder)
+                    }
+                    pField("标签（逗号分隔，可选）") {
+                        TextField("可选", text: form.tags)
+                            .textFieldStyle(.roundedBorder)
+                    }
                 }
 
                 if row.form.type == .action {
@@ -1799,7 +1967,8 @@ private struct PromptDetailPane: View {
                     }
                 }
 
-                pField(row.form.type == .action ? "Prompt 模板（用 {{selection}} 代表选中文本）" : "提示词内容（支持 {{clipboard}} 剪贴板变量）") {
+                pField(row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
+                       : "内容（{{说明}} 是占位符：粘贴后光标停在第一个占位符并选中它）") {
                     TextEditor(text: form.content)
                         .font(.system(size: 12.5, design: .monospaced))
                         .frame(minHeight: 160)
