@@ -20,7 +20,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | `PromptDockCore` | 纯逻辑：YAML 解析与写回、匹配排序、frecency、请求构造、SSE 解析、占位符。**新逻辑优先放这里并先写测试** |
 | `PromptDock` | AppKit/SwiftUI 外壳：菜单栏、快捷键、面板、设置窗口、粘贴、钥匙串。没有单元测试，靠真实环境验证 |
 
-运行时数据都不在仓库里：配置 `~/.config/promptdock/prompts.yaml`，使用记录 `~/Library/Application Support/PromptDock/usage.sqlite`，收藏 `~/Library/Application Support/PromptDock/favorites.json`，声明式空分组/空分类 `~/Library/Application Support/PromptDock/groups.json` 与 `categories.json`，日志 `~/Library/Logs/PromptDock/app.log`，API Key 存在钥匙串（service `local.jemry.promptdock`）。
+运行时数据都不在仓库里：配置 `~/.config/promptdock/prompts.yaml`（目录可在设置里改），终端命令（可选功能，spec 第 16 节）的自定义命令与覆盖层在同目录的 `commands.yaml`，使用记录 `~/Library/Application Support/PromptDock/usage.sqlite`，收藏 `~/Library/Application Support/PromptDock/favorites.json`，声明式空分组/空分类 `~/Library/Application Support/PromptDock/groups.json` 与 `categories.json`，日志 `~/Library/Logs/PromptDock/app.log`，API Key 存在钥匙串（service `local.jemry.promptdock`）。
 
 ## 踩过的坑（改相关代码前必读）
 
@@ -40,6 +40,10 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | SwiftUI 会在拆掉子视图之前再读一次它的 Binding：确认卡的绑定里强制解包 `model.scheduleDraft!`，面板复位清空草稿时直接崩溃（2026-12-07，崩溃报告 `~/Library/Logs/DiagnosticReports/PromptDock-*.ips`） | 自定义 `Binding` 的 get 里不能强制解包会被清空的状态，退回渲染时的快照；排查闪退先看 DiagnosticReports |
 | 日历/提醒事项授权框会抢焦点，面板失焦即关闭会丢掉确认卡 | 申请权限期间设 `panel.suspendAutoHide = true`，结束后 `panel.refocus()`。授权同样跟着签名走，必须 `make install` |
 | CLT 升级后 `make test` 报 `no such module 'Testing'` 或 `lib_TestingInterop.dylib` 加载失败：CLT 把 Swift Testing 拆到了非常规路径，rpath 没盖到（2026-12-03 实测） | 用下面的命令跑，或装完整 Xcode 后 `xcode-select -s`：`F=/Library/Developer/CommandLineTools/Library/Developer/Frameworks; L=/Library/Developer/CommandLineTools/Library/Developer/usr/lib; SDKROOT="$(xcrun --show-sdk-path)" DYLD_LIBRARY_PATH="$F:$L" swift test -Xswiftc -F -Xswiftc "$F" -Xlinker -F -Xlinker "$F" -Xlinker -rpath -Xlinker "$F" -Xlinker -rpath -Xlinker "$L"` |
+| 终端命令的覆盖层（`commands.yaml` 的 `overrides`）曾把 Paste 凭据明文写进配置目录（PR #3 审查，2026-12-09） | Paste 条目的覆盖层只允许 title、category、keywords、hidden，`applyOverride` 对 Paste 条目忽略 `cmd`；设置页只写本次改动的字段（`CommandOverride.updated`） |
+| `commands.yaml` 解析失败曾静默回落到内置示例，下次保存覆盖用户文件 | 一律走 `CommandStoreFile.apply/update`：基于磁盘当前内容增量修改，格式错误拒绝写入，写前备份 `.bak`；内置示例只在内存中显示 |
+| ⌘E 曾按命令文本判断是否拦截，填参后文本变了就绕过；还会附带目录里其他条目的说明 | 外发判断按条目来源（`CommandAIService.planExplain(item:resolvedText:)`），只发送选中那一条命令的文本；⌘K 只发搜索框文字 |
+| 终端命令功能关闭时，面板行为必须与引入前一致（⇥ 切分组、⇧↩ 等同 ↩、⌘K/⌘E 放行） | 改面板按键或顶层页时，两种状态都要验证；装配器 `CommandCatalogAssembler` 在关闭时不调用任何读取器（有单元测试） |
 
 ## 约定
 

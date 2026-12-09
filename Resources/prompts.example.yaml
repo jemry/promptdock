@@ -4,12 +4,18 @@ version: 1
 
 settings:
   hotkeys:
-    prompt_panel: "option+space"         # ⌥Space 智能分流：有选区进划词动作，无选区进统一检索
-    command_panel: "option+c"            # ⌥C 直达终端命令分组
+    prompt_panel: "option+space"         # 呼出 Prompt 面板
     action_panel: "option+shift+space"   # 呼出选中文字动作面板
   paste:
     restore_clipboard: true              # 粘贴后恢复原剪贴板内容
     restore_delay_ms: 500
+  # 终端命令（可选功能，默认全部关闭；spec 第 16 节）。开启后面板顶部出现「终端命令」页
+  # commands:
+  #   enabled: true
+  #   scan_zshrc: true             # 扫描 ~/.zshrc 的 alias 与函数（只读）
+  #   scan_scripts: true           # 扫描 ~/scripts、~/.local/bin
+  #   scan_paste_pinboards: false  # 读取 Paste.app 收藏看板（只在内存中）
+  #   ai_generate: false           # ⌘K 把搜索框文字发给模型生成命令
   llm:
     provider: claude                     # 默认服务；单条 action 可用 provider / model 字段覆盖
     effort: medium                       # Anthropic 官方接口的思考深度：low / medium / high / xhigh / max
