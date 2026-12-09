@@ -628,7 +628,7 @@ struct PromptPanelView: View {
                     .lineLimit(1)
                 Spacer()
                 if cmd.sensitive {
-                    SettingsPillBadge(text: "🔒 0600 禁止外发", tone: .danger)
+                    SettingsPillBadge(text: "🔒 不发送给模型", tone: .danger)
                 } else if isFav {
                     SettingsPillBadge(text: "★ 已收藏", tone: .ok)
                 }

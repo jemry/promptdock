@@ -174,46 +174,6 @@ import Testing
         #expect(byPwd.isEmpty)
     }
 
-    @Test func pastePinboardSchemaProbeDetectsSchemaChangesAndPreservesExistingVault() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-
-        let secretFile = dir.appendingPathComponent("pinboards.json")
-        let seed = CommandItem(
-            id: "pin:seed-1",
-            sourceKind: .pinboard,
-            sourceLabel: "Paste",
-            title: "既有缓存条目",
-            cmd: "echo cached",
-            category: "备忘"
-        )
-        try PastePinboardReader.saveSecretFile([seed], to: secretFile)
-
-        // 验证 0600 权限
-        let attrs = try FileManager.default.attributesOfItem(atPath: secretFile.path)
-        let posix = (attrs[.posixPermissions] as? NSNumber)?.intValue ?? 0
-        #expect((posix & 0o777) == 0o600)
-
-        // 构造一个表结构不匹配的 SQLite 数据库模拟 Paste 大版本升级
-        let fakeDB = dir.appendingPathComponent("paste_upgraded.sqlite")
-        var db: OpaquePointer?
-        #expect(sqlite3_open(fakeDB.path, &db) == SQLITE_OK)
-        sqlite3_exec(db, "CREATE TABLE ZLISTENTITY (Z_PK INTEGER PRIMARY KEY, ZNAME TEXT);", nil, nil, nil)
-        sqlite3_close(db)
-
-        let status = PastePinboardReader.syncWithStatus(pasteDB: fakeDB, secretFile: secretFile)
-        #expect(!status.ok)
-        #expect(status.schemaMismatch)
-        #expect(status.error?.contains("Paste 库格式已变更") == true)
-        #expect(status.count == 1)
-
-        // 确认既有缓存未被静默清空
-        let remaining = PastePinboardReader.loadItems(secretFile: secretFile, pasteDB: fakeDB, autoSyncIfMissing: false)
-        #expect(remaining.count == 1)
-        #expect(remaining.first?.id == "pin:seed-1")
-    }
-
     @Test func loopbackURLForcesDirectConnectionBypassingProxy() {
         let proxy = ProxySetting(host: "127.0.0.1", port: 7890)
         let ollamaURL = URL(string: "http://localhost:11434/v1/chat/completions")!

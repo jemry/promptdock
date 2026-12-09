@@ -993,7 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     /// 装配命令目录（spec 16.4、16.9）：总开关关闭时不读取任何来源；开启时在后台读取，完成后回主线程更新。
-    private func reloadCommandCatalog(forceSyncPaste: Bool = false, completion: (() -> Void)? = nil) {
+    private func reloadCommandCatalog(completion: (() -> Void)? = nil) {
         let settings = commandSettings
         panel.commandsEnabled = settings.enabled
         panel.aiGenerateEnabled = settings.aiGenerateActive
@@ -1011,17 +1011,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
                     + ShellCommandScanner.scanScriptsDirectory(at: Paths.localBinDir, displayPrefix: "~/.local/bin")
             },
-            pinboards: {
-                // 任务 9 改为只在内存中读取（spec 16.5）；此处暂沿用原逻辑
-                var status: PasteSyncStatus? = nil
-                if forceSyncPaste { status = PastePinboardReader.syncWithStatus() }
-                var items = PastePinboardReader.loadItems(autoSyncIfMissing: false)
-                if items.isEmpty && !forceSyncPaste {
-                    status = PastePinboardReader.syncWithStatus()
-                    items = PastePinboardReader.loadItems(autoSyncIfMissing: false)
-                }
-                return CommandPinboardRead(items: items, status: status ?? PasteSyncStatus(ok: true, count: items.count))
-            },
+            // 只在内存中读取，不落盘（spec 16.5）
+            pinboards: { PastePinboardReader.read() },
             store: { CommandStoreFile.load(commandsFile) }
         )
         Task { @MainActor [weak self] in
@@ -1702,7 +1693,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             onRescanCommands: { [weak self] done in
                 guard let self else { return }
-                self.reloadCommandCatalog(forceSyncPaste: true) { [weak self] in
+                self.reloadCommandCatalog { [weak self] in
                     guard let self else { return }
                     done(self.commandCatalogData)
                 }

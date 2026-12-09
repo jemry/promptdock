@@ -1,6 +1,6 @@
 import Foundation
 
-/// 数据文件位置（支持用户在「设置 -> 通用与存储」自定义纯文本配置目录；敏感凭据库固定隔离在 ~/.secrets）。
+/// 数据文件位置（支持用户在「设置 -> 通用与存储」自定义纯文本配置目录）。
 enum Paths {
     static let home = FileManager.default.homeDirectoryForCurrentUser
     static let customConfigDirKey = "PromptDock.customConfigDir"
@@ -23,8 +23,6 @@ enum Paths {
     static var configFile: URL { configDir.appendingPathComponent("prompts.yaml") }
     static var commandsFile: URL { configDir.appendingPathComponent("commands.yaml") }
 
-    /// 敏感凭据隔离库（0600 权限，固定锁死在本机 ~/.secrets，绝不随自定义网盘目录同步外发）。
-    static let pinboardsSecretFile = home.appendingPathComponent(".secrets/promptdock-pinboards.json")
     static let zshrcFile = home.appendingPathComponent(".zshrc")
     static let scriptsDir = home.appendingPathComponent("scripts", isDirectory: true)
     static let localBinDir = home.appendingPathComponent(".local/bin", isDirectory: true)

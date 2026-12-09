@@ -770,7 +770,7 @@ private struct GeneralTab: View {
                 }
 
                 // 2. 四层本机数据存储位置
-                sectionHeader("本机数据存储位置（纯文本配置可自选目录 · 密码强制隔离）")
+                sectionHeader("本机数据存储位置")
                 SettingsWhiteCard {
                     let _ = model.customConfigDirTick
                     let cfgDir = Paths.configDir
@@ -788,13 +788,6 @@ private struct GeneralTab: View {
                                 NSWorkspace.shared.open(cfgDir)
                             }
                         }
-                    }
-                    cardDivider
-                    cardRow(
-                        title: "敏感凭据安全隔离库（Paste 服务器密码 / Token）",
-                        subtitle: "固定锁死：~/.secrets/promptdock-pinboards.json（权限 0600，不随配置目录外发、严禁进外部 LLM）"
-                    ) {
-                        SettingsPillBadge(text: "🔒 0600 本机独占", tone: .danger)
                     }
                     cardDivider
                     let supportDir = Paths.usageDatabase.deletingLastPathComponent()
@@ -1475,7 +1468,7 @@ private struct CommandDetailPane: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     if model.cmdSensitive {
-                        SettingsPillBadge(text: "🛡️ 敏感凭据（0600 私有库 · 硬拦截禁止发往外部大模型）", tone: .danger)
+                        SettingsPillBadge(text: "🛡️ 敏感凭据（只在本机显示，不发送给模型）", tone: .danger)
                     } else if model.cmdIsDeletable {
                         SettingsPillBadge(text: "来源：\(model.cmdSourceLabel)（存于 commands.yaml）", tone: .ok)
                     } else {

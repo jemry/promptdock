@@ -2,7 +2,7 @@ import Compression
 import Foundation
 import SQLite3
 
-/// 只读读取本机 Paste.app 收藏看板（`ZLISTENTITY.ZRAWTYPE = 2`）并与 `~/.secrets/promptdock-pinboards.json` (0600) 合并。
+/// Paste 看板读取状态。
 public struct PasteSyncStatus: Sendable, Equatable {
     public var ok: Bool
     public var count: Int
@@ -21,85 +21,28 @@ public enum PastePinboardReader {
     public static let defaultPasteDBPath: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Containers/com.wiheads.paste/Data/Library/Application Support/Paste/db.sqlite")
 
-    public static let defaultPinboardsSecretFile: URL = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent(".secrets/promptdock-pinboards.json")
+    /// 判定为凭据的标题关键词与看板名关键词（spec 16.4）。
+    static let sensitiveTitleWords = ["密码", "token", "key", "授权码", "激活码", "令牌", "secret", "口令"]
+    static let sensitiveListWords = ["服务器", "密码", "凭据"]
 
-    private struct PinboardVaultFile: Codable {
-        var schemaVersion: Int = 1
-        var updatedAt: String
-        var items: [CommandItem]
-    }
-
-    /// 读取 `~/.secrets/promptdock-pinboards.json` 中的缓存看板项；若尚不存在且可读 Paste DB 则自动同步一次。
-    public static func loadItems(
-        secretFile: URL = defaultPinboardsSecretFile,
-        pasteDB: URL = defaultPasteDBPath,
-        autoSyncIfMissing: Bool = true
-    ) -> [CommandItem] {
-        if !FileManager.default.fileExists(atPath: secretFile.path), autoSyncIfMissing {
-            _ = syncFromPasteDatabase(pasteDB: pasteDB, secretFile: secretFile)
-        }
-        guard let data = try? Data(contentsOf: secretFile) else { return [] }
-        if let decoded = try? JSONDecoder().decode(PinboardVaultFile.self, from: data) {
-            return decoded.items
-        }
-        // 兼容旧格式 JSON（顶层 items 数组）
-        return parseLegacyPinboardJSON(data)
-    }
-
-    /// 从 Paste SQLite 只读同步收藏看板（带 Schema 版本探测与空解码失败可见保护）。
-    @discardableResult
-    public static func syncFromPasteDatabase(
-        pasteDB: URL = defaultPasteDBPath,
-        secretFile: URL = defaultPinboardsSecretFile
-    ) -> (ok: Bool, count: Int, error: String?) {
-        let s = syncWithStatus(pasteDB: pasteDB, secretFile: secretFile)
-        return (s.ok, s.count, s.error)
-    }
-
-    /// 执行同步并返回完整的 Schema 诊断状态；当检测到 Paste 升级改库时绝不清空已有缓存，且显式抛错。
-    @discardableResult
-    public static func syncWithStatus(
-        pasteDB: URL = defaultPasteDBPath,
-        secretFile: URL = defaultPinboardsSecretFile
-    ) -> PasteSyncStatus {
-        // 先加载已有条目保留人工/迁移过的精准标题、分类、关键词与注释
-        var preservedByID: [String: CommandItem] = [:]
-        for item in loadItems(secretFile: secretFile, pasteDB: pasteDB, autoSyncIfMissing: false) {
-            preservedByID[item.id] = item
-        }
-        let existingCount = preservedByID.count
-
+    /// 只读打开 Paste 数据库并读取收藏看板（spec 16.5）：结果只在内存中，不写任何文件。
+    /// 表结构不兼容或无法打开时返回空列表与错误状态。
+    public static func read(pasteDB: URL = defaultPasteDBPath) -> CommandPinboardRead {
         guard FileManager.default.fileExists(atPath: pasteDB.path) else {
-            return PasteSyncStatus(
-                ok: existingCount > 0,
-                count: existingCount,
-                schemaMismatch: false,
-                error: existingCount == 0 ? "未找到 Paste 数据库文件" : nil
-            )
+            return CommandPinboardRead(items: [], status: PasteSyncStatus(ok: false, count: 0, error: "未找到 Paste 数据库文件"))
         }
-
         var db: OpaquePointer?
-        let uri = "file:\(pasteDB.path)?mode=ro"
+        let uri = pasteDB.absoluteString + "?mode=ro"
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
-            return PasteSyncStatus(
-                ok: existingCount > 0,
-                count: existingCount,
-                schemaMismatch: false,
-                error: "读取 Paste 数据库需授予完全磁盘访问权限"
-            )
+            return CommandPinboardRead(items: [], status: PasteSyncStatus(
+                ok: false, count: 0, error: "无法读取 Paste 数据库（可能需要在系统设置中授权）"))
         }
         defer { sqlite3_close(db) }
 
         if let schemaErr = verifyPasteSchema(db) {
-            return PasteSyncStatus(
-                ok: false,
-                count: existingCount,
-                schemaMismatch: true,
-                error: schemaErr
-            )
+            return CommandPinboardRead(items: [], status: PasteSyncStatus(ok: false, count: 0, schemaMismatch: true, error: schemaErr))
         }
 
         let sql = """
@@ -113,61 +56,37 @@ public enum PastePinboardReader {
         """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
-            return PasteSyncStatus(
-                ok: false,
-                count: existingCount,
-                schemaMismatch: true,
-                error: "Paste 库格式已变更：准备看板查询语句失败"
-            )
+            return CommandPinboardRead(items: [], status: PasteSyncStatus(
+                ok: false, count: 0, schemaMismatch: true, error: "Paste 库格式已变更：准备看板查询语句失败"))
         }
         defer { sqlite3_finalize(stmt) }
 
         var results: [CommandItem] = []
         var seenKey = Set<String>()
         var candidateRowCount = 0
-        var decodedRowCount = 0
-
         while sqlite3_step(stmt) == SQLITE_ROW {
             let listName = colString(stmt, 0) ?? "看板"
             let pk = Int(sqlite3_column_int64(stmt, 1))
             let rawTitle = colString(stmt, 2)
             let rtype = Int(sqlite3_column_int(stmt, 3))
             let appName = colString(stmt, 4) ?? "Paste"
-            let prevBlob = colBlob(stmt, 5)
-            let pbBlob = colBlob(stmt, 6)
-
+            // Paste 自带的示例条目（来源为 Paste 本身、主键很小）不导入
             if appName == "Paste" && pk < 20 { continue }
             candidateRowCount += 1
-            let text = extractLosslessText(preview: prevBlob, pasteboard: pbBlob).trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = extractLosslessText(preview: colBlob(stmt, 5), pasteboard: colBlob(stmt, 6))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if text.isEmpty { continue }
-            decodedRowCount += 1
-
-            let itemID = "pinboard:\(pk)"
-            if var existing = preservedByID[itemID] {
-                existing.cmd = text
-                existing.quickTokens = QuickTokenExtractor.extract(
-                    title: existing.title, desc: existing.desc, comment: existing.comment, cmd: text, sensitive: existing.sensitive
-                )
-                let dk = "\(existing.title)::\(existing.cmd)"
-                if seenKey.insert(dk).inserted { results.append(existing) }
-                continue
-            }
 
             let t = (rawTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let lowT = t.lowercased()
-            let isSens = ["密码", "token", "key", "授权码", "激活码", "令牌", "secret", "口令"].contains(where: { lowT.contains($0) })
+            let isSensitive = sensitiveTitleWords.contains { t.lowercased().contains($0) }
+                || sensitiveListWords.contains { listName.contains($0) }
             let isURL = (rtype == 4) || text.lowercased().hasPrefix("http://") || text.lowercased().hasPrefix("https://")
-            let category: String
-            if isSens || listName.contains("服务器") {
-                category = PromptGroups.credentialsGroupName
-            } else if isURL {
-                category = "收藏片段"
-            } else {
-                category = ShellCommandScanner.inferCategory(section: listName, name: t, desc: text)
-            }
+            let category = isSensitive ? PromptGroups.credentialsGroupName
+                : isURL ? "收藏片段"
+                : ShellCommandScanner.inferCategory(section: listName, name: t, desc: "")
             let finalTitle = t.isEmpty ? String(text.components(separatedBy: .newlines).first?.prefix(24) ?? "收藏项") : t
             let item = CommandItem(
-                id: itemID,
+                id: "pinboard:\(pk)",
                 sourceKind: .pinboard,
                 sourceLabel: "Paste · \(listName)",
                 title: finalTitle,
@@ -175,35 +94,19 @@ public enum PastePinboardReader {
                 category: category,
                 keywords: ShellCommandScanner.tokenizeKeywords("\(listName) \(finalTitle) \(appName)"),
                 desc: "Paste「\(listName)」收藏：\(finalTitle)",
-                comment: "# 看板分组：\(listName) · 来源应用：\(appName)",
-                sensitive: isSens
+                comment: "# 看板：\(listName) · 来源应用：\(appName)",
+                sensitive: isSensitive
             )
-            let dk = "\(item.title)::\(item.cmd)"
-            if seenKey.insert(dk).inserted { results.append(item) }
+            if seenKey.insert("\(item.title)::\(item.cmd)").inserted { results.append(item) }
         }
 
-        // 防静默读空：库里明明有看板记录，但一条都没能解码出文本，说明 Paste 升级改动了序列化格式
-        if candidateRowCount > 0 && decodedRowCount == 0 {
-            return PasteSyncStatus(
-                ok: false,
-                count: existingCount,
-                schemaMismatch: true,
-                error: "Paste 库格式已变更（检测到 \(candidateRowCount) 条看板记录但内容解码为空），已保留既有缓存 \(existingCount) 条"
-            )
+        // 防静默读空：有看板记录却一条都解不出来，说明 Paste 改了存储格式
+        if candidateRowCount > 0 && results.isEmpty {
+            return CommandPinboardRead(items: [], status: PasteSyncStatus(
+                ok: false, count: 0, schemaMismatch: true,
+                error: "Paste 库格式已变更（检测到 \(candidateRowCount) 条看板记录但内容解码为空）"))
         }
-
-        // 保留在 secretFile 中存在但不在本次扫描中的手工补充凭据项
-        let scannedIDs = Set(results.map(\.id))
-        for (id, old) in preservedByID where !scannedIDs.contains(id) {
-            results.append(old)
-        }
-
-        do {
-            try saveSecretFile(results, to: secretFile)
-            return PasteSyncStatus(ok: true, count: results.count, schemaMismatch: false, error: nil)
-        } catch {
-            return PasteSyncStatus(ok: false, count: results.count, schemaMismatch: false, error: error.localizedDescription)
-        }
+        return CommandPinboardRead(items: results, status: PasteSyncStatus(ok: true, count: results.count))
     }
 
     /// 探测 Paste CoreData SQLite 必需的表与字段；若 Paste 大版本升级改了表结构，明确返回「Paste 库格式已变更」。
@@ -233,57 +136,6 @@ public enum PastePinboardReader {
             }
         }
         return nil
-    }
-
-    public static func saveSecretFile(_ items: [CommandItem], to secretFile: URL = defaultPinboardsSecretFile) throws {
-        let fm = FileManager.default
-        let dir = secretFile.deletingLastPathComponent()
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let fmt = ISO8601DateFormatter()
-        let payload = PinboardVaultFile(updatedAt: fmt.string(from: Date()), items: items)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try enc.encode(payload)
-        let tmp = secretFile.appendingPathExtension("tmp")
-        try data.write(to: tmp, options: .atomic)
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tmp.path)
-        if fm.fileExists(atPath: secretFile.path) {
-            _ = try fm.replaceItemAt(secretFile, withItemAt: tmp)
-        } else {
-            try fm.moveItem(at: tmp, to: secretFile)
-        }
-        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: secretFile.path)
-    }
-
-    public static func parseLegacyPinboardJSON(_ data: Data) -> [CommandItem] {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rawItems = root["items"] as? [[String: Any]] else { return [] }
-        var out: [CommandItem] = []
-        for r in rawItems {
-            guard let id = r["id"] as? String,
-                  let cmd = r["cmd"] as? String, !cmd.isEmpty else { continue }
-            let title = (r["title"] as? String) ?? String(cmd.prefix(24))
-            let cat = (r["category"] as? String) ?? PromptGroups.credentialsGroupName
-            let source = (r["source"] as? String) ?? "Paste 看板"
-            let desc = (r["desc"] as? String) ?? title
-            let comment = (r["comment"] as? String) ?? ""
-            let sens = (r["sensitive"] as? Bool) ?? false
-            let kwStr = (r["keywords"] as? String) ?? ""
-            let kws = (r["keywords"] as? [String]) ?? ShellCommandScanner.tokenizeKeywords(kwStr)
-            out.append(CommandItem(
-                id: id,
-                sourceKind: .pinboard,
-                sourceLabel: source,
-                title: title,
-                cmd: cmd,
-                category: cat,
-                keywords: kws,
-                desc: desc,
-                comment: comment,
-                sensitive: sens
-            ))
-        }
-        return out
     }
 
     private static func colString(_ stmt: OpaquePointer, _ idx: Int32) -> String? {
