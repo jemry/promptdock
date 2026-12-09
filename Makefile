@@ -14,8 +14,11 @@ DMG      := build/PromptDock-$(VERSION).dmg
 build:
 	swift build -c release $(SWIFT_FLAGS)
 
+TEST_PLUGIN := $(wildcard /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing/libTestingMacros.dylib)
+TEST_FLAGS := $(if $(TEST_PLUGIN),-Xswiftc -load-plugin-library -Xswiftc $(TEST_PLUGIN),)
+
 test:
-	swift test
+	swift test $(TEST_FLAGS)
 
 # 泄露检查：密钥、个人信息黑名单、禁止提交的文件类型
 lint:

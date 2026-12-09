@@ -93,6 +93,8 @@ public enum PromptLibraryParser {
         if let hotkeys = dict["hotkeys"] as? [String: Any] {
             if let v = string(hotkeys["prompt_panel"]) { settings.hotkeys.promptPanel = v }
             if let v = string(hotkeys["action_panel"]) { settings.hotkeys.actionPanel = v }
+            if let v = optionalText(hotkeys["command_panel"]) { settings.hotkeys.commandPanel = v }
+            if let v = hotkeys["smart_dispatch"] as? Bool { settings.hotkeys.smartDispatch = v }
         }
         if let paste = dict["paste"] as? [String: Any] {
             if let v = paste["restore_clipboard"] as? Bool { settings.paste.restoreClipboard = v }
@@ -103,6 +105,7 @@ public enum PromptLibraryParser {
                 warnings.append(LoadWarning("settings.llm.model 已废弃并被忽略：请在 settings.providers 中为每个服务配置 model"))
             }
             if let v = string(llm["provider"]), !v.isEmpty { settings.llm.provider = v }
+            if let v = optionalText(llm["command_provider"]) { settings.llm.commandProvider = v }
             if let v = string(llm["effort"]) {
                 if LLMSettings.allowedEfforts.contains(v) {
                     settings.llm.effort = v
@@ -154,6 +157,17 @@ public enum PromptLibraryParser {
             if let v = schedule["alert_minutes"] {
                 if let n = v as? Int, n >= 0 || n == ScheduleSettings.noAlert { settings.schedule.alertMinutes = n }
                 else { warnings.append(LoadWarning("settings.schedule.alert_minutes 必须是 ≥0 的整数（-1 表示不提醒），已使用默认值 15")) }
+            }
+        }
+        if let cmds = dict["commands"] as? [String: Any] {
+            if let v = cmds["scan_zshrc"] as? Bool { settings.commands.scanZshrc = v }
+            if let v = cmds["scan_scripts"] as? Bool { settings.commands.scanScripts = v }
+            if let v = cmds["scan_paste_pinboards"] as? Bool { settings.commands.scanPastePinboards = v }
+        }
+        if let clip = dict["clip_archive"] as? [String: Any] {
+            if let v = optionalText(clip["dir"]) { settings.clipArchive.dir = v }
+            if let v = string(clip["split"]), let sp = ClipArchiveSplit(rawValue: v) {
+                settings.clipArchive.split = sp
             }
         }
         return settings

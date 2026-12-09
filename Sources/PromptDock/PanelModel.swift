@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import PromptDockCore
 
@@ -34,27 +33,68 @@ enum FormTab: Equatable {
 }
 
 @MainActor
-final class PanelModel: ObservableObject {
+@Observable
+final class PanelModel {
     /// 只在内容真的变化时重排：输入框获得焦点时会把同样的值写回一次，无条件重排会冲掉外部入口的预选（2026-12-07 实测）。
-    @Published var query = "" { didSet { if query != oldValue { recompute() } } }
-    @Published private(set) var results: [RankedPrompt] = []
-    @Published var selection = 0
-    @Published var notice: String?
+    var query = "" { didSet { if query != oldValue { recompute() } } }
+    private(set) var results: [RankedPrompt] = []
+    var selection = 0
+    var notice: String?
+
+    // MARK: 面板内表单与交互状态（原视图 @State，本机 CommandLineTools 无 SwiftUIMacros，统一收拢到模型层）
+
+    /// 新增/编辑表单共用的输入状态。
+    var addTitle = ""
+    var addKeywords = ""
+    var addContent = ""
+    /// 分组选择："" = 常用；其余为已有分组（新建走「新增分组」Tab，2026-12-03）。
+    var addGroup = ""
+    /// 分类选择："" = 不分类；其余为已有分类（只能选）。
+    var addCategory = ""
+    var addError: String?
+    var generatingKeywords = false
+    /// 关键词生成请求的序号：表单关闭或重开后递增，迟到的旧结果不回填。
+    var keywordRequest = 0
+    /// 上一次行点击（时间、条目 id），用于自定义双击检测（单击立即选中不延迟）。
+    var lastRowClick: (date: Date, id: String)?
+    /// 鼠标悬停的行：悬停用中性浅底，与键盘选中态区分开。
+    var hoveredID: String?
+    /// 分组管理 Tab 里展开的分组。
+    var expandedGroups: Set<String> = []
+    /// 正在重命名的分组/分类（行内输入框）。
+    var renamingGroup: String?
+    var renamingCategory: (group: String, category: String)?
+    var renameText = ""
+    /// 「新增分组」Tab 底部的新建输入框。
+    var newGroupName = ""
+    /// 正在新建分类的分组与其输入框内容（2026-12-03）。
+    var newCategoryInGroup: String?
+    var newCategoryName = ""
+
+    /// 清空表单的所有状态（保存/取消/关闭表单时调用）。
+    func clearFormState() {
+        addTitle = ""; addKeywords = ""; addContent = ""; addError = nil
+        addGroup = ""; addCategory = ""
+        renamingGroup = nil; renamingCategory = nil; renameText = ""
+        newGroupName = ""; newCategoryInGroup = nil; newCategoryName = ""
+        generatingKeywords = false
+        keywordRequest += 1
+    }
     /// 每次面板显示时递增，触发搜索框重新获得焦点。
-    @Published private(set) var focusRequest = 0
+    private(set) var focusRequest = 0
     /// 面板内嵌「新增提示词」表单（spec 8.1）：true 时主区域切换为表单。
-    @Published var addingPrompt = false
+    var addingPrompt = false
     /// 表单内 Tab：新增提示词 / 分组管理（spec 8.1，2026-12-03）。
-    @Published var formTab: FormTab = .addPrompt
+    var formTab: FormTab = .addPrompt
     /// 面板内嵌「编辑提示词」表单（spec 8.1）：非 nil 时主区域切换为表单并回填该条目。
-    @Published var editingPrompt: Prompt?
+    var editingPrompt: Prompt?
 
     /// 右键「删除」后等待确认的条目（spec 8.1）：非 nil 时面板顶部显示确认条。
     /// 不用 NSAlert / SwiftUI alert：弹窗会让面板失去焦点而自动关闭。
-    @Published var pendingDelete: Prompt?
+    var pendingDelete: Prompt?
 
     /// 外部入口待确认的收藏（spec 8.1，2026-12-04）：非 nil 时面板顶部显示确认条，↩ 确认、Esc 取消。
-    @Published var pendingCapture: ExternalCapture?
+    var pendingCapture: ExternalCapture?
 
     /// 新增或编辑表单任一激活时为 true：按键路由按表单模式处理。
     var isFormActive: Bool { addingPrompt || editingPrompt != nil }
@@ -66,57 +106,57 @@ final class PanelModel: ObservableObject {
         formTab = .addPrompt
     }
 
-    @Published private(set) var mode: PanelMode = .prompts
+    private(set) var mode: PanelMode = .prompts
     /// 选区来自哪个应用（spec 9.2）：顶部栏显示「来自 X」，帮助识别误判。
-    @Published private(set) var selectionSourceApp: String?
-    @Published var phase: ActionPhase = .choosing
-    @Published var output = ""
-    @Published private(set) var activePrompt: Prompt?
+    private(set) var selectionSourceApp: String?
+    var phase: ActionPhase = .choosing
+    var output = ""
+    private(set) var activePrompt: Prompt?
     /// 本次执行发给模型的输入文本（选区或剪贴板），收藏词汇表时取它做原文。
-    @Published private(set) var activeInput = ""
-    @Published private(set) var activeOutputMode: OutputMode = .replace
+    private(set) var activeInput = ""
+    private(set) var activeOutputMode: OutputMode = .replace
     /// 当前调用的「服务 · 模型」，显示在结果面板标题栏。
-    @Published private(set) var activeTargetLabel = ""
+    private(set) var activeTargetLabel = ""
     /// 模型正在思考、尚未输出正文。
-    @Published var isThinking = false
+    var isThinking = false
     /// ⌥Space 面板内通过 ✨ 直接跑模型的条目（spec 8.1）：非 nil 时面板处于结果阶段。
-    @Published private(set) var runningPrompt: Prompt?
+    private(set) var runningPrompt: Prompt?
     /// 系统语音合成状态（spec 8.1）：🔊 按钮据此切换为 ⏹。
-    @Published var isSpeaking = false
+    var isSpeaking = false
     /// 当前朗读文本的音标与释义（spec 9.4）：模型异步返回，标在 🔊 左侧；换朗读/返回/重开面板时清空。
-    @Published var phonetic: PhoneticInfo?
+    var phonetic: PhoneticInfo?
     /// 本次结果是否已收藏到词汇表（spec 9.4）：⭐ 据此变实心。
-    @Published var favorited = false
+    var favorited = false
     /// 收藏进行中（模型提炼词条正文）：⭐ 转进度圈，防连点。
-    @Published var favoriting = false
+    var favoriting = false
     /// 剪贴板是否可 ✨ 直接跑模型：面板打开时读取一次；空剪贴板下 ✨ 禁用（点错不弹警告）。
-    @Published var clipboardHasText = false
+    var clipboardHasText = false
     /// 收藏条目的 id 集合（spec 8.1，2026-12-03）：AppDelegate 在每次 show 时从 FavoritesStore 同步，
     /// ⭐/⌘D 切换后由 AppDelegate 写盘并回写此集合。
-    @Published var favorites: Set<String> = []
+    var favorites: Set<String> = []
     /// 声明式空分组（DeclaredGroupsStore）：与派生分组合并进 tab 栏（2026-12-03）。
-    @Published private(set) var declaredGroups: [String] = []
+    private(set) var declaredGroups: [String] = []
     /// 声明式空分类（DeclaredCategoriesStore，组名 → 分类）：与派生分类合并（2026-12-03）。
-    @Published private(set) var declaredCategories: [String: [String]] = [:]
+    private(set) var declaredCategories: [String: [String]] = [:]
 
     // MARK: 日程确认卡（spec 9.9）
 
     /// 模型解析出的草稿：非 nil 且 phase == .done 时显示确认卡。
-    @Published var scheduleDraft: ScheduleDraft?
+    var scheduleDraft: ScheduleDraft?
     /// 当前类型可写的日历 / 清单（未授权时为空，只显示「系统默认」）。
-    @Published var scheduleOptions: [ScheduleCalendarOption] = []
+    var scheduleOptions: [ScheduleCalendarOption] = []
     /// 选中的日历 id；"" = 系统默认。
-    @Published var scheduleCalendarID = ""
+    var scheduleCalendarID = ""
     /// 系统默认日历名（已授权时显示在「系统默认」后面）。
-    @Published var scheduleDefaultTitle: String?
+    var scheduleDefaultTitle: String?
     /// 日程提前提醒分钟数（ScheduleSettings.noAlert = 不提醒）。
-    @Published var scheduleAlert = 15
+    var scheduleAlert = 15
     /// 已写入：卡片只读，⌘Z 撤销。
-    @Published var scheduleSaved: SavedSchedule?
+    var scheduleSaved: SavedSchedule?
     /// settings.schedule.default_duration：全天开关切回定时时用。
     var scheduleDurationMinutes = 60
     /// 写入或申请权限中：防重复提交。
-    @Published var scheduleBusy = false
+    var scheduleBusy = false
 
     /// 确认卡阶段（含已写入）。
     var isScheduleCard: Bool { activeOutputMode == .schedule && phase == .done && scheduleDraft != nil }
@@ -146,15 +186,15 @@ final class PanelModel: ObservableObject {
     // MARK: 分组与分类（spec 8.1，2026-12-03）
 
     /// 顶部 tab（首现顺序，「常用」打头）；无分组条目时只有默认组，UI 以 hasGroups 隐藏分组栏。
-    @Published private(set) var groupTabs: [String] = []
+    private(set) var groupTabs: [String] = []
     /// 当前分组的分类列表（首现顺序）；「常用」组与无分类的分组为空。
-    @Published private(set) var groupCategories: [String] = []
+    private(set) var groupCategories: [String] = []
     /// 当前分组。热重载后组可能消失，recompute 里会纠回默认组。
-    @Published private(set) var activeGroup = PromptGroups.defaultName
+    private(set) var activeGroup = PromptGroups.defaultName
     /// 当前分类；nil = 该组全部。
-    @Published private(set) var activeCategory: String?
+    private(set) var activeCategory: String?
     /// 当前范围零命中且有关键词：兜底显示该 type 全部条目的匹配，列表上方提示。
-    @Published private(set) var fallbackActive = false
+    private(set) var fallbackActive = false
 
     /// 是否显示分组栏：存在至少一个显式分组。
     var hasGroups: Bool { groupTabs.count > 1 }

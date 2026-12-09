@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 日程确认卡（spec 9.9）：显示模型解析出的草稿，可改标题、时间、日历与提醒；↩ 写入。
 struct ScheduleCardView: View {
-    @ObservedObject var model: PanelModel
+    @Bindable var model: PanelModel
     var onToggleKind: () -> Void
     var onConfirm: () -> Void
     var onUndo: () -> Void

@@ -1,0 +1,244 @@
+import Foundation
+
+public enum CommandSourceKind: String, Codable, Sendable, Equatable {
+    case autoZshrc = "auto_zshrc"
+    case autoScript = "auto_script"
+    case pinboard = "pinboard"
+    case custom = "custom"
+    case aiArchived = "ai_archived"
+    case aiCandidate = "ai_candidate"
+}
+
+public struct QuickCopyToken: Codable, Sendable, Equatable, Hashable {
+    public var label: String
+    public var value: String
+
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+}
+
+public struct CommandParam: Codable, Sendable, Equatable, Hashable {
+    public var name: String
+    public var defaultValue: String
+
+    public init(name: String, defaultValue: String = "") {
+        self.name = name
+        self.defaultValue = defaultValue
+    }
+}
+
+public struct CommandItem: Codable, Identifiable, Sendable, Equatable, Hashable {
+    public var id: String
+    public var sourceKind: CommandSourceKind
+    public var sourceLabel: String
+    public var title: String
+    public var cmd: String
+    public var category: String
+    public var keywords: [String]
+    public var desc: String
+    public var comment: String
+    public var explain: String?
+    public var params: [CommandParam]
+    public var sensitive: Bool
+    public var hidden: Bool
+    public var warn: Bool
+    public var quickTokens: [QuickCopyToken]
+
+    public init(
+        id: String,
+        sourceKind: CommandSourceKind,
+        sourceLabel: String,
+        title: String,
+        cmd: String,
+        category: String,
+        keywords: [String] = [],
+        desc: String = "",
+        comment: String = "",
+        explain: String? = nil,
+        params: [CommandParam]? = nil,
+        sensitive: Bool = false,
+        hidden: Bool = false,
+        warn: Bool = false,
+        quickTokens: [QuickCopyToken]? = nil
+    ) {
+        self.id = id
+        self.sourceKind = sourceKind
+        self.sourceLabel = sourceLabel
+        self.title = title
+        self.cmd = cmd
+        self.category = category
+        self.keywords = keywords
+        self.desc = desc
+        self.comment = comment
+        self.explain = explain
+        self.sensitive = sensitive
+        self.hidden = hidden
+        self.warn = warn
+        self.params = params ?? (sensitive ? [] : CommandParameterParser.extract(from: cmd))
+        self.quickTokens = quickTokens ?? QuickTokenExtractor.extract(
+            title: title, desc: desc, comment: comment, cmd: cmd, sensitive: sensitive
+        )
+    }
+
+    public var isAutoSource: Bool {
+        sourceKind == .autoZshrc || sourceKind == .autoScript || sourceKind == .pinboard
+    }
+
+    /// 映射为虚拟 Prompt 以统一走 Matcher / Frecency / FavoritesStore。
+    public func toVirtualPrompt() -> Prompt {
+        let groupName = (category == PromptGroups.credentialsGroupName || sensitive)
+            ? PromptGroups.credentialsGroupName
+            : PromptGroups.commandsGroupName
+        var allKeywords = keywords
+        if !desc.isEmpty { allKeywords.append(desc) }
+        return Prompt(
+            id: id,
+            title: title,
+            type: .snippet,
+            keywords: allKeywords,
+            tags: [category],
+            group: groupName,
+            category: category,
+            content: cmd
+        )
+    }
+}
+
+public struct CommandOverride: Codable, Sendable, Equatable {
+    public var title: String?
+    public var cmd: String?
+    public var category: String?
+    public var keywords: [String]?
+    public var desc: String?
+    public var comment: String?
+    public var hidden: Bool?
+    public var paramDefaults: [String: String]?
+
+    public init(
+        title: String? = nil,
+        cmd: String? = nil,
+        category: String? = nil,
+        keywords: [String]? = nil,
+        desc: String? = nil,
+        comment: String? = nil,
+        hidden: Bool? = nil,
+        paramDefaults: [String: String]? = nil
+    ) {
+        self.title = title
+        self.cmd = cmd
+        self.category = category
+        self.keywords = keywords
+        self.desc = desc
+        self.comment = comment
+        self.hidden = hidden
+        self.paramDefaults = paramDefaults
+    }
+}
+
+/// 双向兼容 `<param>` 与 `{{param}}` 参数占位符提取及渲染。
+public enum CommandParameterParser {
+    private static let angleRegex = try! NSRegularExpression(pattern: #"<([A-Za-z0-9_.\-]+)>"#)
+    private static let braceRegex = try! NSRegularExpression(pattern: #"\{\{\s*([A-Za-z0-9_.\-]+)(?::([^}]*))?\s*\}\}"#)
+
+    public static func extract(from template: String, defaults: [String: String] = [:]) -> [CommandParam] {
+        let ns = template as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        var seen = Set<String>()
+        var out: [CommandParam] = []
+
+        for m in angleRegex.matches(in: template, range: range) {
+            let name = ns.substring(with: m.range(at: 1))
+            if seen.insert(name).inserted {
+                out.append(CommandParam(name: name, defaultValue: defaults[name] ?? ""))
+            }
+        }
+        for m in braceRegex.matches(in: template, range: range) {
+            let name = ns.substring(with: m.range(at: 1))
+            let inlineDef = m.range(at: 2).location != NSNotFound ? ns.substring(with: m.range(at: 2)) : ""
+            if seen.insert(name).inserted {
+                out.append(CommandParam(name: name, defaultValue: defaults[name] ?? inlineDef))
+            }
+        }
+        return out
+    }
+
+    public static func resolve(_ template: String, params: [CommandParam], values: [String: String]) -> String {
+        guard !params.isEmpty else { return template }
+        var result = template
+        for p in params {
+            let userVal = values[p.name]?.trimmingCharacters(in: .whitespaces) ?? ""
+            let effective = userVal.isEmpty ? (p.defaultValue.isEmpty ? "<\(p.name)>" : p.defaultValue) : userVal
+            result = result.replacingOccurrences(of: "<\(p.name)>", with: effective)
+            result = result.replacingOccurrences(of: "{{\(p.name)}}", with: effective)
+            result = result.replacingOccurrences(of: "{{\(p.name):\(p.defaultValue)}}", with: effective)
+        }
+        return result
+    }
+}
+
+/// 模型服务常用预设模板（覆盖 localhost 本地模型与 GLM/DeepSeek 第三方云端模型）。
+public struct ProviderPreset: Sendable, Equatable, Identifiable {
+    public var id: String
+    public var label: String
+    public var suggestedName: String
+    public var protocolType: LLMProtocol
+    public var baseURL: String
+    public var model: String
+    public var extraBody: String
+    public var requiresAPIKey: Bool
+
+    public static let builtIn: [ProviderPreset] = [
+        ProviderPreset(
+            id: "glm-openai",
+            label: "智谱 GLM (极速关思考)",
+            suggestedName: "glm-air",
+            protocolType: .openai,
+            baseURL: "https://open.bigmodel.cn/api/paas/v4",
+            model: "glm-4.5-air",
+            extraBody: "{\n  \"thinking\": {\n    \"type\": \"disabled\"\n  }\n}",
+            requiresAPIKey: true
+        ),
+        ProviderPreset(
+            id: "glm-anthropic",
+            label: "智谱 GLM (Anthropic协议)",
+            suggestedName: "glm-coding",
+            protocolType: .anthropic,
+            baseURL: "https://open.bigmodel.cn/api/anthropic",
+            model: "glm-4.6",
+            extraBody: "",
+            requiresAPIKey: true
+        ),
+        ProviderPreset(
+            id: "deepseek",
+            label: "DeepSeek 官方",
+            suggestedName: "deepseek",
+            protocolType: .openai,
+            baseURL: "https://api.deepseek.com",
+            model: "deepseek-chat",
+            extraBody: "",
+            requiresAPIKey: true
+        ),
+        ProviderPreset(
+            id: "local-ollama",
+            label: "本机 Ollama (localhost)",
+            suggestedName: "local-ollama",
+            protocolType: .openai,
+            baseURL: "http://localhost:11434/v1",
+            model: "qwen2.5-coder:14b",
+            extraBody: "",
+            requiresAPIKey: false
+        ),
+        ProviderPreset(
+            id: "local-litellm",
+            label: "本机 LiteLLM (:4000)",
+            suggestedName: "local-litellm",
+            protocolType: .openai,
+            baseURL: "http://127.0.0.1:4000/v1",
+            model: "gpt-4o-mini",
+            extraBody: "",
+            requiresAPIKey: false
+        ),
+    ]
+}

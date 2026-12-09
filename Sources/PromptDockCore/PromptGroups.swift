@@ -7,6 +7,8 @@ public enum PromptGroups {
     public static let defaultName = "常用"
     /// 收藏 tab 名（spec 8.1，2026-12-03）：当前 type 下有收藏时置于 tab 列表最前，跨分组混合显示。
     public static let favoritesName = "收藏"
+    public static let commandsGroupName = "终端命令"
+    public static let credentialsGroupName = "服务器与凭据"
 
     /// 顶部 tab 列表：有收藏时收藏 tab 打头；默认组次之，声明分组按声明顺序，派生分组按首现顺序追加（去重）。
     /// 收藏 tab 只在收藏的 id 命中当前条目集时出现。

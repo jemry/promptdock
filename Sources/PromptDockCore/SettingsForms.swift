@@ -78,6 +78,8 @@ public struct ProviderForm: Sendable, Equatable {
 public struct GeneralForm: Sendable, Equatable {
     public var promptPanel: String
     public var actionPanel: String
+    public var commandPanel: String
+    public var smartDispatch: Bool
     public var restoreClipboard: Bool
     public var restoreDelayMs: Int
     public var effort: String
@@ -92,10 +94,17 @@ public struct GeneralForm: Sendable, Equatable {
     public var scheduleDuration: Int
     /// 提前提醒分钟数，ScheduleSettings.noAlert = 不提醒。
     public var scheduleAlert: Int
+    public var clipArchiveDir: String
+    public var clipArchiveSplit: ClipArchiveSplit
+    public var scanZshrc: Bool
+    public var scanScripts: Bool
+    public var scanPastePinboards: Bool
 
     public init(_ s: Settings) {
         promptPanel = s.hotkeys.promptPanel
         actionPanel = s.hotkeys.actionPanel
+        commandPanel = s.hotkeys.commandPanel ?? ""
+        smartDispatch = s.hotkeys.smartDispatch
         restoreClipboard = s.paste.restoreClipboard
         restoreDelayMs = s.paste.restoreDelayMs
         effort = s.llm.effort
@@ -106,6 +115,11 @@ public struct GeneralForm: Sendable, Equatable {
         scheduleReminderList = s.schedule.reminderList ?? ""
         scheduleDuration = s.schedule.defaultDurationMinutes
         scheduleAlert = s.schedule.alertMinutes
+        clipArchiveDir = s.clipArchive.dir ?? ""
+        clipArchiveSplit = s.clipArchive.split
+        scanZshrc = s.commands.scanZshrc
+        scanScripts = s.commands.scanScripts
+        scanPastePinboards = s.commands.scanPastePinboards
     }
 
     public func apply(to s: inout Settings) throws {
@@ -136,8 +150,20 @@ public struct GeneralForm: Sendable, Equatable {
             proxySetting = p
         }
 
+        let cmdRaw = commandPanel.trimmingCharacters(in: .whitespaces)
+        if !cmdRaw.isEmpty {
+            let cmdSpec: HotkeySpec
+            do { cmdSpec = try HotkeySpec.parse(cmdRaw) } catch {
+                throw SettingsWriterError("终端命令面板快捷键「\(cmdRaw)」无效：\(error)")
+            }
+            if cmdSpec == promptSpec || cmdSpec == actionSpec {
+                throw SettingsWriterError("终端命令面板快捷键不能与其他面板快捷键相同")
+            }
+        }
         s.hotkeys.promptPanel = prompt
         s.hotkeys.actionPanel = action
+        s.hotkeys.commandPanel = cmdRaw.isEmpty ? nil : cmdRaw
+        s.hotkeys.smartDispatch = smartDispatch
         s.paste.restoreClipboard = restoreClipboard
         s.paste.restoreDelayMs = restoreDelayMs
         s.llm.effort = effort
@@ -151,6 +177,12 @@ public struct GeneralForm: Sendable, Equatable {
         s.schedule.reminderList = list.isEmpty ? nil : list
         s.schedule.defaultDurationMinutes = scheduleDuration
         s.schedule.alertMinutes = scheduleAlert
+        let cDir = clipArchiveDir.trimmingCharacters(in: .whitespaces)
+        s.clipArchive.dir = cDir.isEmpty ? nil : cDir
+        s.clipArchive.split = clipArchiveSplit
+        s.commands.scanZshrc = scanZshrc
+        s.commands.scanScripts = scanScripts
+        s.commands.scanPastePinboards = scanPastePinboards
     }
 }
 

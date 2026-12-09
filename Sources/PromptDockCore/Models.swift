@@ -72,6 +72,8 @@ public struct Prompt: Sendable, Equatable, Identifiable {
 public struct HotkeySettings: Sendable, Equatable {
     public var promptPanel = "option+space"
     public var actionPanel = "option+shift+space"
+    public var commandPanel: String? = nil
+    public var smartDispatch = true
     public init() {}
 }
 
@@ -85,6 +87,8 @@ public struct LLMSettings: Sendable, Equatable {
     public static let allowedEfforts: Set<String> = ["low", "medium", "high", "xhigh", "max"]
     /// 默认使用的服务（providers 中的名字）。
     public var provider = ProviderConfig.defaultAnthropic.name
+    /// 命令生成/解释专用服务；nil 表示跟随默认 provider。
+    public var commandProvider: String? = nil
     /// Anthropic 官方接口的默认 effort。
     public var effort = "medium"
     public init() {}
@@ -170,6 +174,43 @@ public struct VocabularySettings: Sendable, Equatable {
     public init() {}
 }
 
+
+/// 终端命令与看板自动扫描源开关。
+public struct CommandScanSettings: Sendable, Equatable {
+    public var scanZshrc: Bool
+    public var scanScripts: Bool
+    public var scanPastePinboards: Bool
+
+    public static let `default` = CommandScanSettings()
+
+    public init(scanZshrc: Bool = true, scanScripts: Bool = true, scanPastePinboards: Bool = true) {
+        self.scanZshrc = scanZshrc
+        self.scanScripts = scanScripts
+        self.scanPastePinboards = scanPastePinboards
+    }
+}
+
+/// 划词与结果收藏笔记归档拆分粒度。
+public enum ClipArchiveSplit: String, Sendable, Equatable, CaseIterable {
+    case topic
+    case month
+    case day
+    case single
+}
+
+/// 划词剪藏与笔记归档配置（默认自动关联活跃 Obsidian 库的 剪藏/划词收集/）。
+public struct ClipArchiveSettings: Sendable, Equatable {
+    public var dir: String?
+    public var split: ClipArchiveSplit
+
+    public static let `default` = ClipArchiveSettings()
+
+    public init(dir: String? = nil, split: ClipArchiveSplit = .topic) {
+        self.dir = dir
+        self.split = split
+    }
+}
+
 public struct Settings: Sendable, Equatable {
     public var hotkeys = HotkeySettings()
     public var paste = PasteSettings()
@@ -182,6 +223,8 @@ public struct Settings: Sendable, Equatable {
     public var vocabulary = VocabularySettings()
     /// 自然语言日程（spec 9.9）。
     public var schedule = ScheduleSettings()
+    public var commands = CommandScanSettings()
+    public var clipArchive = ClipArchiveSettings()
     public init() {}
 }
 

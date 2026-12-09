@@ -23,7 +23,7 @@ public enum Matcher {
 
     // MARK: - 排序
 
-    public static func rank(prompts: [Prompt], frecency: [String: Double], query: String) -> [RankedPrompt] {
+    public static func rank(prompts: [Prompt], frecency: [String: Double], query: String, skipContentIDs: Set<String> = []) -> [RankedPrompt] {
         let q = normalize(query)
 
         if q.isEmpty {
@@ -33,7 +33,21 @@ public enum Matcher {
         }
 
         let matched: [(Prompt, Double)] = prompts.compactMap { prompt in
-            let score = matchScore(normalizedQuery: q, prompt: prompt)
+            let skipC = skipContentIDs.contains(prompt.id)
+            let tokens = q.split(whereSeparator: \.isWhitespace).map(String.init)
+            let score: Double
+            if tokens.count > 1 {
+                var sum = 0.0
+                var allHit = true
+                for tok in tokens {
+                    let ts = matchScore(normalizedQuery: tok, prompt: prompt, skipContent: skipC)
+                    if ts <= 0 { allHit = false; break }
+                    sum += ts
+                }
+                score = allHit ? (sum / Double(tokens.count)) : 0
+            } else {
+                score = matchScore(normalizedQuery: q, prompt: prompt, skipContent: skipC)
+            }
             return score > 0 ? (prompt, score) : nil
         }
         let maxFrecency = matched.map { frecency[$0.0.id] ?? 0 }.max() ?? 0
@@ -63,21 +77,24 @@ public enum Matcher {
         matchScore(normalizedQuery: normalize(query), prompt: prompt)
     }
 
-    private static func matchScore(normalizedQuery q: String, prompt: Prompt) -> Double {
+    private static func matchScore(normalizedQuery q: String, prompt: Prompt, skipContent: Bool = false) -> Double {
         guard !q.isEmpty else { return 0 }
-        let candidates: [(Double, [String])] = [
+        var candidates: [(Double, [String])] = [
             (titleWeight, [prompt.title]),
             (keywordWeight, prompt.keywords),
             (tagWeight, prompt.tags),
-            (contentWeight, [prompt.content]),
         ]
+        if !skipContent {
+            candidates.append((contentWeight, [prompt.content]))
+        }
         var best = 0.0
-        // 中文标题的拼音索引（spec 7.2）：pcwt / paichawenti 都能命中「排查问题」。
-        // 只认相等/前缀/连续子串，不走子序列：拼音串只有字母，ui、ai 这类短查询按子序列几乎处处命中
-        if let pinyin = Pinyin.index(for: prompt.title) {
-            for (weight, text) in [(pinyinFullWeight, pinyin.full), (pinyinInitialsWeight, pinyin.initials)] {
-                let s = score(normalizedQuery: q, text: text)
-                if s >= 0.75 { best = max(best, weight * s) }
+        // 中文标题与关键词的拼音索引（spec 7.2）：pcwt / bwx 都能命中中文标题或口语同义词。
+        for (sourceText, fullW, initW) in [(prompt.title, pinyinFullWeight, pinyinInitialsWeight)] + prompt.keywords.prefix(12).map({ ($0, 0.78, 0.74) }) {
+            if let pinyin = Pinyin.index(for: sourceText) {
+                for (weight, text) in [(fullW, pinyin.full), (initW, pinyin.initials)] where weight > best {
+                    let s = score(normalizedQuery: q, text: text)
+                    if s >= 0.75 { best = max(best, weight * s) }
+                }
             }
         }
         for (weight, texts) in candidates where weight > best {

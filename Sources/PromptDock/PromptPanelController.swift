@@ -275,7 +275,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         case .close:
             hide()
             return true
-        case .paste, .copy:
+        case .paste, .copy, .shiftPaste, .explainCommand, .askAICommand:
             onCommand(command)
             return true
         case .select(let index):
