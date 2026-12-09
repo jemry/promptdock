@@ -160,9 +160,11 @@ public enum PromptLibraryParser {
             }
         }
         if let cmds = dict["commands"] as? [String: Any] {
+            if let v = cmds["enabled"] as? Bool { settings.commands.enabled = v }
             if let v = cmds["scan_zshrc"] as? Bool { settings.commands.scanZshrc = v }
             if let v = cmds["scan_scripts"] as? Bool { settings.commands.scanScripts = v }
             if let v = cmds["scan_paste_pinboards"] as? Bool { settings.commands.scanPastePinboards = v }
+            if let v = cmds["ai_generate"] as? Bool { settings.commands.aiGenerate = v }
         }
         if let clip = dict["clip_archive"] as? [String: Any] {
             if let v = optionalText(clip["dir"]) { settings.clipArchive.dir = v }

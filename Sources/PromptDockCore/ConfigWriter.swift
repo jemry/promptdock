@@ -114,7 +114,8 @@ public enum ConfigWriter {
                     ("action_panel", str(s.hotkeys.actionPanel)),
                 ]
                 if let cp = s.hotkeys.commandPanel, !cp.isEmpty { hk.append(("command_panel", str(cp))) }
-                if !s.hotkeys.smartDispatch { hk.append(("smart_dispatch", Node("false"))) }
+                // 只写与默认值不同的项（spec 16.1）
+                if s.hotkeys.smartDispatch { hk.append(("smart_dispatch", Node("true"))) }
                 return map(hk)
             }()),
             ("paste", map([
@@ -171,13 +172,19 @@ public enum ConfigWriter {
             schedule.append(("alert_minutes", Node(String(s.schedule.alertMinutes))))
         }
         if !schedule.isEmpty { pairs.append(("schedule", map(schedule))) }
-        if s.commands != .default {
-            pairs.append(("commands", map([
-                ("scan_zshrc", Node(s.commands.scanZshrc ? "true" : "false")),
-                ("scan_scripts", Node(s.commands.scanScripts ? "true" : "false")),
-                ("scan_paste_pinboards", Node(s.commands.scanPastePinboards ? "true" : "false")),
-            ])))
+        // 终端命令开关（spec 16.1）：只写与默认值（全部 false）不同的项
+        let cmdDefaults = CommandScanSettings.default
+        var cmds: [(Node, Node)] = []
+        for (key, value, def) in [
+            ("enabled", s.commands.enabled, cmdDefaults.enabled),
+            ("scan_zshrc", s.commands.scanZshrc, cmdDefaults.scanZshrc),
+            ("scan_scripts", s.commands.scanScripts, cmdDefaults.scanScripts),
+            ("scan_paste_pinboards", s.commands.scanPastePinboards, cmdDefaults.scanPastePinboards),
+            ("ai_generate", s.commands.aiGenerate, cmdDefaults.aiGenerate),
+        ] where value != def {
+            cmds.append((Node(key), Node(value ? "true" : "false")))
         }
+        if !cmds.isEmpty { pairs.append(("commands", map(cmds))) }
         if s.clipArchive != .default {
             var ca: [(Node, Node)] = []
             if let d = s.clipArchive.dir { ca.append(("dir", str(d))) }

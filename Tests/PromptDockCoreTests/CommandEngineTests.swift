@@ -153,9 +153,9 @@ import Testing
     @Test func settingsRoundTripPreservesNewCommandAndClipArchiveFields() throws {
         var s = Settings()
         s.hotkeys.commandPanel = "option+c"
-        s.hotkeys.smartDispatch = false
+        s.hotkeys.smartDispatch = true
         s.llm.commandProvider = "anthropic"
-        s.commands = CommandScanSettings(scanZshrc: true, scanScripts: false, scanPastePinboards: true)
+        s.commands = CommandScanSettings(enabled: true, scanZshrc: true, scanScripts: false, scanPastePinboards: true)
         s.clipArchive = ClipArchiveSettings(dir: "~/Notes/Clips", split: .month)
 
         let yaml = try ConfigWriter.replacingSettings(in: "version: 1\nprompts: []\n", with: s)

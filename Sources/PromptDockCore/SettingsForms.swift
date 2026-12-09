@@ -98,9 +98,11 @@ public struct GeneralForm: Sendable, Equatable {
     public var scheduleAlert: Int
     public var clipArchiveDir: String
     public var clipArchiveSplit: ClipArchiveSplit
+    public var commandsEnabled: Bool
     public var scanZshrc: Bool
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
+    public var aiGenerate: Bool
     public var keepHistory: Bool
 
     public init(_ s: Settings) {
@@ -121,9 +123,11 @@ public struct GeneralForm: Sendable, Equatable {
         scheduleAlert = s.schedule.alertMinutes
         clipArchiveDir = s.clipArchive.dir ?? ""
         clipArchiveSplit = s.clipArchive.split
+        commandsEnabled = s.commands.enabled
         scanZshrc = s.commands.scanZshrc
         scanScripts = s.commands.scanScripts
         scanPastePinboards = s.commands.scanPastePinboards
+        aiGenerate = s.commands.aiGenerate
         keepHistory = s.keepHistory
     }
 
@@ -186,9 +190,11 @@ public struct GeneralForm: Sendable, Equatable {
         let cDir = clipArchiveDir.trimmingCharacters(in: .whitespaces)
         s.clipArchive.dir = cDir.isEmpty ? nil : cDir
         s.clipArchive.split = clipArchiveSplit
+        s.commands.enabled = commandsEnabled
         s.commands.scanZshrc = scanZshrc
         s.commands.scanScripts = scanScripts
         s.commands.scanPastePinboards = scanPastePinboards
+        s.commands.aiGenerate = aiGenerate
         s.keepHistory = keepHistory
     }
 }

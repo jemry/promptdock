@@ -81,8 +81,10 @@ public struct Prompt: Sendable, Equatable, Identifiable {
 public struct HotkeySettings: Sendable, Equatable {
     public var promptPanel = "option+space"
     public var actionPanel = "option+shift+space"
+    /// 命令页直达快捷键（spec 16.1）：nil = 不注册。
     public var commandPanel: String? = nil
-    public var smartDispatch = true
+    /// ⌥Space 智能分流（spec 16.1）：默认关闭。
+    public var smartDispatch = false
     public init() {}
 }
 
@@ -184,19 +186,29 @@ public struct VocabularySettings: Sendable, Equatable {
 }
 
 
-/// 终端命令与看板自动扫描源开关。
+/// 终端命令开关（spec 16.1）：默认全部关闭；子开关只在总开关开启时生效。
 public struct CommandScanSettings: Sendable, Equatable {
+    public var enabled: Bool
     public var scanZshrc: Bool
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
+    public var aiGenerate: Bool
 
     public static let `default` = CommandScanSettings()
 
-    public init(scanZshrc: Bool = true, scanScripts: Bool = true, scanPastePinboards: Bool = true) {
+    public init(enabled: Bool = false, scanZshrc: Bool = false, scanScripts: Bool = false,
+                scanPastePinboards: Bool = false, aiGenerate: Bool = false) {
+        self.enabled = enabled
         self.scanZshrc = scanZshrc
         self.scanScripts = scanScripts
         self.scanPastePinboards = scanPastePinboards
+        self.aiGenerate = aiGenerate
     }
+
+    public var zshrcActive: Bool { enabled && scanZshrc }
+    public var scriptsActive: Bool { enabled && scanScripts }
+    public var pastePinboardsActive: Bool { enabled && scanPastePinboards }
+    public var aiGenerateActive: Bool { enabled && aiGenerate }
 }
 
 /// 划词与结果收藏笔记归档拆分粒度。
