@@ -43,6 +43,8 @@ struct PromptPanelView: View {
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
     /// 外部收藏确认条的「收藏」按钮（与 ↩ 同一路径）。
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
+    /// 📑 存入笔记：原文 + 结果按 clipArchive 配置写入笔记目录（2026-12-09 收编）。
+    var onArchiveToNote: () -> Void = {}
     /// 日程确认卡（spec 9.9）：类型切换、写入、撤销。
     var onToggleScheduleKind: () -> Void = {}
     var onConfirmSchedule: () -> Void = {}
@@ -1195,7 +1197,15 @@ struct PromptPanelView: View {
             Spacer()
             if showsResult && !isScheduleResult {
                 favoriteButton
-                    .padding(.trailing, 12)
+                Button {
+                    onArchiveToNote()
+                } label: {
+                    Image(systemName: "square.and.arrow.down.on.square")
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("存入笔记（原文 + 结果，写入归档目录）")
+                .padding(.trailing, 12)
                 phoneticText
                     .padding(.trailing, 8)
                 speechButton(text: model.output, help: model.isSpeaking ? "停止朗读" : "朗读结果")

@@ -64,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.captureFromExternal(text: capture.text, context: capture.context,
                                       pageURL: capture.pageURL, title: capture.title)
         }
+        panel.onArchiveToNote = { [weak self] in self?.archiveResultToNote() }
         // 注意：不能用 `self?.f(...) ?? "错误"`——可选链把 String? 包成 String??，成功(nil) 会被 ?? 翻成错误文案
         panel.onBatchEdit = { [weak self] edit in
             guard let self else { return "配置不可用" }
@@ -148,7 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if url.host == "settings" {
                 let tab = query.first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
-                settingsWindow.show(library: state.library, tab: tab, promptID: value("id").isEmpty ? nil : value("id"))
+                presentSettings(tab: tab, promptID: value("id").isEmpty ? nil : value("id"))
             }
             // 浏览器插件等外部入口：带着选区文字打开动作面板，不依赖辅助功能读选区
             if url.host == "action" {
@@ -881,6 +882,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// 结果页「📑 存入笔记」：原文 + 结果按 clipArchive 配置写入笔记目录（默认活跃 Obsidian 库的 剪藏/划词收集/）。
+    private func archiveResultToNote() {
+        let model = panel.model
+        let input = model.activeInput
+        let output = model.output
+        guard !input.isEmpty || !output.isEmpty else { return }
+        let settings = state.library.settings
+        let directory: URL
+        if let dir = settings.clipArchive.dir {
+            directory = URL(fileURLWithPath: (dir as NSString).expandingTildeInPath, isDirectory: true)
+        } else if let vault = ObsidianVaultLocator.locate() {
+            directory = ClipNoteArchiver.defaultSubfolder(inVault: vault)
+        } else {
+            model.notice = "没有找到 Obsidian 库：请在设置 → 通用与存储 → 笔记归档里指定目录"
+            return
+        }
+        do {
+            let fileURL = try ClipNoteArchiver.archive(
+                text: input, result: output,
+                actionLabel: model.activePrompt?.title ?? "划词剪藏",
+                sourceApp: model.selectionSourceApp,
+                targetDirectory: directory,
+                split: settings.clipArchive.split)
+            model.notice = "已存入笔记：\(VocabularyLocator.display(fileURL))"
+            Log.info("剪藏归档：\(fileURL.path)")
+        } catch {
+            model.notice = "存入笔记失败：\(error.localizedDescription)"
+            Log.error("剪藏归档失败：\(error.localizedDescription)")
+        }
+    }
+
     private func showExternalNotice(_ message: String) {
         panel.show(mode: .prompts, prompts: state.library.prompts,
                    frecency: currentFrecency(), notice: message,
@@ -991,6 +1023,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, !Task.isCancelled else { return }
                     let candidates = try CommandAIService.parseSuggestedCandidates(rawOutput: output, query: query)
                     self.panel.model.showAICandidates(candidates)
+                    self.recordHistory(title: "⌘K AI 生命令", target: "\(target.provider.name) · \(target.model)",
+                                       input: query, output: candidates.map { $0.cmd }.joined(separator: "\n"))
                     Log.info("AI 生命令完成：\(candidates.count) 条候选")
                 } catch {
                     guard let self, !Task.isCancelled else { return }
@@ -1042,6 +1076,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         guard let self, !Task.isCancelled else { return }
                         self.panel.model.isExplaining = false
                         self.panel.model.explainCard = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                        self.recordHistory(title: "📖 命令解释", target: "\(target.provider.name) · \(target.model)",
+                                           input: resolved, output: output)
                     } catch {
                         guard let self, !Task.isCancelled else { return }
                         self.panel.model.isExplaining = false
@@ -1512,7 +1548,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuShowPanel() { showPanel() }
 
-    @objc private func menuSettings() { settingsWindow.show(library: state.library) }
+    @objc private func menuSettings() { presentSettings(tab: .general, promptID: nil) }
+
+    /// 设置窗口装配：注入命令目录（可编辑写盘回调）与调用历史台账。
+    private func presentSettings(tab: SettingsTab, promptID: String?) {
+        settingsWindow.show(
+            library: state.library, tab: tab, promptID: promptID,
+            commandCatalog: commandCatalog, commandStore: commandStoreData,
+            historyEntries: historyStoreIfEnabled()?.recent() ?? [],
+            onCommandsSaved: { [weak self] store in
+                guard let self else { return }
+                self.commandStoreData = store
+                do {
+                    try CommandStore.save(store, to: Paths.commandsFile)
+                    self.reloadCommandCatalog()
+                } catch {
+                    Log.error("命令库写盘失败：\(error.localizedDescription)")
+                }
+            },
+            onCopyHistory: { PasteService.copy($0) },
+            onClearHistory: { [weak self] in
+                self?.historyStoreIfEnabled()?.clear()
+                self?.settingsWindow.currentModel?.historyEntries = []
+            },
+            onConfigDirChanged: { [weak self] in
+                guard let self else { return }
+                self.reload()
+                self.rebuildWatcher()
+            })
+    }
+
+    /// 配置目录切换后重建文件监听：watcher 固定指向创建时的路径，不重建就收不到新目录的变化。
+    private func rebuildWatcher() {
+        watcher = FileWatcher(file: Paths.configFile) { [weak self] in
+            Log.info("检测到配置文件变化，重新加载")
+            self?.reload()
+        }
+    }
 
     @objc private func menuHistory() {
         historyWindow.show(

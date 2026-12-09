@@ -59,6 +59,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
     /// 外部入口收藏确认后执行（调模型 + 写词汇表），由 AppDelegate 实现。
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
+    /// 📑 存入笔记（结果页 footer），由 AppDelegate 按 clipArchive 配置写盘。
+    var onArchiveToNote: () -> Void = {}
     /// 日程确认卡 ⇥ / 类型切换按钮：日程 ↔ 待办（spec 9.9），由 AppDelegate 实现（需要设置与日历列表）。
     var onToggleScheduleKind: () -> Void = {}
     /// 日程确认卡 ⌘Z / 撤销按钮：删除刚写入的一条。
@@ -136,6 +138,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 self.onFavorite(source, explanation, phonetic, completion)
             },
             onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) },
+            onArchiveToNote: { [weak self] in self?.onArchiveToNote() },
             onToggleScheduleKind: { [weak self] in self?.onToggleScheduleKind() },
             onConfirmSchedule: { [weak self] in self?.onCommand(.paste) },
             onUndoSchedule: { [weak self] in self?.onUndoSchedule() }
