@@ -38,6 +38,10 @@ struct PromptPanelView: View {
     @FocusState private var focusedParamName: String?
 
     private var isActionMode: Bool { model.domain == .actions }
+    /// 宿主提示条只在命令页显示；动作页显示选区；提示词页只在有提示时显示（spec 16.3）。
+    private var showsStatusCapsule: Bool {
+        model.domain == .actions || model.domain == .commands || model.notice != nil
+    }
     private var showsResult: Bool {
         (model.mode != .prompts || model.runningPrompt != nil) && model.phase != .choosing
     }
@@ -52,8 +56,8 @@ struct PromptPanelView: View {
                 formHeader
             } else {
                 topSearchRow
-                statusCapsuleRow
-                domainSegmentedRow
+                if showsStatusCapsule { statusCapsuleRow }
+                if model.commandsEnabled { domainSegmentedRow }
                 subcategoryRow
             }
 
@@ -126,13 +130,8 @@ struct PromptPanelView: View {
                 .foregroundStyle(GlassTheme.ink)
                 .focused($searchFocused)
                 .onSubmit {
-                    if model.domain == .ai && model.aiCandidates.isEmpty {
-                        onActivate(.askAICommand)
-                    } else if model.domain == .commands && model.results.isEmpty && !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        onActivate(.askAICommand)
-                    } else {
-                        onActivate(.paste)
-                    }
+                    // 无结果时按 ↩ 不外发（spec 16.6）
+                    onActivate(.paste)
                 }
 
             if model.isGeneratingAI {
@@ -250,7 +249,6 @@ struct PromptPanelView: View {
                 domainPill(.commands, label: ">_ 终端命令", count: model.commandItems.count)
                 domainPill(.actions, label: "⚡ 划词动作", count: model.actionPromptCount)
                 domainPill(.prompts, label: "✦ 提示词库", count: model.snippetPromptCount)
-                domainPill(.ai, label: "✨ AI 生成命令", count: model.aiCandidates.isEmpty ? nil : model.aiCandidates.count)
             }
             .padding(3)
             .background(Color.black.opacity(0.06), in: Capsule())

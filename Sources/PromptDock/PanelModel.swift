@@ -40,7 +40,13 @@ enum FormTab: Equatable {
 final class PanelModel {
     // MARK: 宿主环境与顶层工作域
 
-    var domain: PaletteDomain = .commands
+    var domain: PaletteDomain = .prompts
+    /// 终端命令总开关（spec 16.2）：关闭时面板行为与引入前一致（无顶层页签、⇥ 切分组）。
+    private(set) var commandsEnabled = false
+    /// ⌘K 生成命令开关（spec 16.1）。
+    private(set) var aiGenerateEnabled = false
+    /// 开启时的顶层页（spec 16.3）。
+    static let visibleDomains: [PaletteDomain] = [.commands, .actions, .prompts]
     var hostAppName: String = "当前应用"
     var hostIsTerminal: Bool = false
 
@@ -339,9 +345,16 @@ final class PanelModel {
     }
 
     /// ⇥ 在四大顶层工作域间循环切换
+    /// ⇥：命令功能关闭时切到下一个分组（spec 8.1）；开启时在顶层页间循环，动作面板带选区时不切（spec 16.3）。
     func cycleGroup() {
-        let all = PaletteDomain.allCases
-        guard let idx = all.firstIndex(of: domain) else { return }
+        guard commandsEnabled else {
+            guard let index = groupTabs.firstIndex(of: activeGroup) else { return }
+            selectGroup(groupTabs[(index + 1) % groupTabs.count])
+            return
+        }
+        if case .actions(let selection) = mode, !selection.isEmpty { return }
+        let all = Self.visibleDomains
+        let idx = all.firstIndex(of: domain) ?? 0
         switchDomain(all[(idx + 1) % all.count])
     }
 
@@ -352,14 +365,11 @@ final class PanelModel {
             guard cats.count > 1, let idx = cats.firstIndex(of: selectedCommandSubcat) else { return }
             selectCommandSubcat(cats[(idx + delta + cats.count) % cats.count])
         } else if domain == .prompts {
-            if !groupCategories.isEmpty {
-                let options: [String?] = [nil] + groupCategories
-                guard let index = options.firstIndex(where: { $0 == activeCategory }) else { return }
-                selectCategory(options[(index + delta + options.count) % options.count])
-            } else if hasGroups {
-                guard let index = groupTabs.firstIndex(of: activeGroup) else { return }
-                selectGroup(groupTabs[(index + delta + groupTabs.count) % groupTabs.count])
-            }
+            // 与 spec 8.1 一致：只在分类间循环（「全部」参与循环）
+            let options: [String?] = [nil] + groupCategories
+            guard !groupCategories.isEmpty,
+                  let index = options.firstIndex(where: { $0 == activeCategory }) else { return }
+            selectCategory(options[(index + delta + options.count) % options.count])
         }
     }
 
@@ -400,8 +410,11 @@ final class PanelModel {
     func prepare(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
                  selectionSourceApp: String? = nil, favorites: Set<String> = [],
                  declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:],
-                 commandItems: [CommandItem] = [], initialGroup: String? = nil) {
+                 commandItems: [CommandItem] = [], initialGroup: String? = nil,
+                 commandsEnabled: Bool = false, aiGenerateEnabled: Bool = false) {
         self.mode = mode
+        self.commandsEnabled = commandsEnabled
+        self.aiGenerateEnabled = commandsEnabled && aiGenerateEnabled
         self.selectionSourceApp = selectionSourceApp
         self.commandItems = commandItems
         self.commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
@@ -458,9 +471,6 @@ final class PanelModel {
                     self.activeGroup = g
                     self.activeCategory = nil
                 }
-            } else if !commandItems.isEmpty {
-                self.domain = .commands
-                self.selectedCommandSubcat = "all"
             } else {
                 self.domain = .prompts
                 self.activeGroup = PromptGroups.defaultName

@@ -63,6 +63,9 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     /// 📑 存入笔记（结果页 footer），由 AppDelegate 按 clipArchive 配置写盘。
     var onArchiveToNote: () -> Void = {}
     var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
+    /// 终端命令开关（spec 16.1），由 AppDelegate 在配置加载后设置，每次 show 时传给模型。
+    var commandsEnabled = false
+    var aiGenerateEnabled = false
     /// 日程确认卡 ⇥ / 类型切换按钮：日程 ↔ 待办（spec 9.9），由 AppDelegate 实现（需要设置与日历列表）。
     var onToggleScheduleKind: () -> Void = {}
     /// 日程确认卡 ⌘Z / 撤销按钮：删除刚写入的一条。
@@ -184,7 +187,9 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         model.prepare(mode: mode, prompts: prompts, frecency: frecency, notice: notice,
                       selectionSourceApp: selectionSourceApp, favorites: favorites,
                       declaredGroups: declaredGroups, declaredCategories: declaredCategories,
-                      commandItems: commandItems, initialGroup: initialGroup)
+                      commandItems: commandsEnabled ? commandItems : [],
+                      initialGroup: commandsEnabled ? initialGroup : nil,
+                      commandsEnabled: commandsEnabled, aiGenerateEnabled: aiGenerateEnabled)
         position()
         let frontApp = NSWorkspace.shared.frontmostApplication
         let targetHost: NSRunningApplication? = {
@@ -315,18 +320,24 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         case .close:
             hide()
             return true
-        case .paste:
-            if model.phase == .choosing, model.domain == .ai, model.aiCandidates.isEmpty {
-                onCommand(.askAICommand)
-                return true
-            }
-            if model.phase == .choosing, model.domain == .commands, model.results.isEmpty, !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                onCommand(.askAICommand)
-                return true
-            }
-            onCommand(.paste)
+        case .paste, .copy:
+            // 无结果时按 ↩ 不外发（spec 16.6）：⌘K 是唯一的生成入口
+            onCommand(command)
             return true
-        case .copy, .shiftPaste, .explainCommand, .askAICommand:
+        case .shiftPaste:
+            // ⇧↩ 只对命令条目有「强制送终端」的含义；提示词、动作与 ↩ 相同（spec 16.3）
+            onCommand(model.selectedCommand != nil && model.phase == .choosing ? .shiftPaste : .paste)
+            return true
+        case .explainCommand:
+            // ⌘E 仅命令页、选中命令条目时生效；其余场景放行给输入框（spec 16.2、16.3）
+            guard model.commandsEnabled, model.domain == .commands, model.phase == .choosing,
+                  model.selectedCommand != nil else { return false }
+            onCommand(command)
+            return true
+        case .askAICommand:
+            // ⌘K 仅命令页且开启了 AI 生成时生效（spec 16.3）
+            guard model.aiGenerateEnabled, model.domain == .commands || model.domain == .ai,
+                  model.phase == .choosing else { return false }
             onCommand(command)
             return true
         case .select(let index):
@@ -354,12 +365,22 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             onToggleScheduleKind()
             return true
         case .cycleGroup:
-            guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand else { return false }
+            if model.commandsEnabled {
+                guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand else { return false }
+            } else {
+                // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）
+                guard model.mode == .prompts, model.phase == .choosing, model.hasGroups else { return false }
+            }
             model.cycleGroup()
             return true
         case .cycleCategory(let delta):
-            guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand,
-                  (model.domain == .commands || model.domain == .prompts) else { return false }
+            if model.commandsEnabled {
+                guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand,
+                      (model.domain == .commands || model.domain == .prompts) else { return false }
+            } else {
+                // [ / ] 分类循环：当前分组有分类才生效（spec 8.1）
+                guard model.mode == .prompts, model.phase == .choosing, !model.groupCategories.isEmpty else { return false }
+            }
             model.cycleCategory(delta)
             return true
         case .toggleFavorite:

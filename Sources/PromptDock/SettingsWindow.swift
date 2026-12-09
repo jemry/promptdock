@@ -19,7 +19,7 @@ final class SettingsWindowController {
               pasteSyncStatus: PasteSyncStatus? = nil,
               historyEntries: [HistoryEntry] = [],
               onCommandsSaved: ((CommandStoreData) -> Void)? = nil,
-              onRescanCommands: (() -> ([CommandItem], CommandStoreData, PasteSyncStatus?))? = nil,
+              onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)? = nil,
               onCopyHistory: ((String) -> Void)? = nil,
               onClearHistory: (() -> Void)? = nil,
               onConfigDirChanged: (() -> Void)? = nil) {
@@ -96,6 +96,8 @@ final class SettingsModel {
     var promptSelection: PromptRow.ID?
     var promptQuery = ""
     private var base: PromptLibrary
+    /// 已保存的终端命令总开关（spec 16.2）：关闭时隐藏「终端命令与看板」页签与命令专用服务。
+    var savedCommandsEnabled: Bool { base.settings.commands.enabled }
     var onSave: ((PromptLibrary, PromptLibrary) -> String?)?
     /// 面板「新增分组」Tab 建的空分组 / 空分类（只读，设置页下拉用，2026-12-04）。
     private let declaredGroups = DeclaredGroupsStore(fileURL: Paths.declaredGroupsFile).groups
@@ -242,7 +244,9 @@ final class SettingsModel {
     var cmdWarn = false
     private(set) var commandStore = CommandStoreData()
     var onCommandsSaved: ((CommandStoreData) -> Void)?
-    var onRescanCommands: (() -> ([CommandItem], CommandStoreData, PasteSyncStatus?))?
+    /// 重新扫描（后台执行，完成后回调，spec 16.7）。
+    var onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)?
+    var isRescanning = false
 
     func loadCommands(catalog: [CommandItem], store: CommandStoreData) {
         commandRows = catalog
@@ -254,14 +258,18 @@ final class SettingsModel {
     }
 
     func rescanAndSyncCommands() {
-        guard let rescan = onRescanCommands else { return }
-        let (catalog, store, status) = rescan()
-        pasteSyncStatus = status
-        loadCommands(catalog: catalog, store: store)
-        if let status, !status.ok, let err = status.error {
-            show(err, error: true)
-        } else {
-            show("已重扫并同步：共 \(catalog.filter { !$0.hidden }.count) 条可用条目", error: false)
+        guard let rescan = onRescanCommands, !isRescanning else { return }
+        isRescanning = true
+        rescan { [weak self] result in
+            guard let self else { return }
+            self.isRescanning = false
+            self.pasteSyncStatus = result.pasteStatus
+            self.loadCommands(catalog: result.all, store: result.store)
+            if let status = result.pasteStatus, !status.ok, let err = status.error {
+                self.show(err, error: true)
+            } else {
+                self.show("已重新扫描：共 \(result.visible.count) 条可用条目", error: false)
+            }
         }
     }
 
@@ -552,7 +560,9 @@ struct SettingsView: View {
                 HStack(spacing: 3) {
                     topTabButton(.general, label: "⚙️ 通用与存储")
                     topTabButton(.providers, label: "🔌 模型服务 (localhost/GLM)")
-                    topTabButton(.commands, label: "⌨️ 终端命令与看板")
+                    if model.savedCommandsEnabled {
+                        topTabButton(.commands, label: "⌨️ 终端命令与看板")
+                    }
                     topTabButton(.prompts, label: "✦ 提示词与动作")
                     topTabButton(.history, label: "📊 调用历史台账")
                 }
@@ -574,7 +584,11 @@ struct SettingsView: View {
                 case .providers:
                     ProvidersTab(model: model)
                 case .commands:
-                    CommandsTab(model: model)
+                    if model.savedCommandsEnabled {
+                        CommandsTab(model: model)
+                    } else {
+                        GeneralTab(model: model)
+                    }
                 case .prompts:
                     PromptsTab(model: model)
                 case .history:
@@ -652,19 +666,21 @@ private struct GeneralTab: View {
                 sectionHeader("全局快捷键与上屏安全")
                 SettingsWhiteCard {
                     cardRow(
-                        title: "智能主面板（有选区走划词动作 · 无选区搜命令/提示词）",
-                        subtitle: "推荐设为 ⌥ Space；按下组合键直接录制，Esc 取消"
+                        title: "提示词面板",
+                        subtitle: "按下组合键直接录制，Esc 取消"
                     ) {
                         hotkeyControl(key: "prompt", text: $model.general.promptPanel)
                     }
                     cardDivider
-                    cardRow(
-                        title: "终端命令直达热键",
-                        subtitle: "无论当前是否有选区，0ms 直接打开终端命令检索面板"
-                    ) {
-                        hotkeyControl(key: "command", text: $model.general.commandPanel)
+                    if model.general.commandsEnabled {
+                        cardRow(
+                            title: "终端命令页直达",
+                            subtitle: "留空表示不注册快捷键"
+                        ) {
+                            hotkeyControl(key: "command", text: $model.general.commandPanel)
+                        }
+                        cardDivider
                     }
-                    cardDivider
                     cardRow(
                         title: "选中文字动作专用热键",
                         subtitle: "强制进入划词动作列表；若无选区则进入手动输入模式"
@@ -673,15 +689,12 @@ private struct GeneralTab: View {
                     }
                     cardDivider
                     cardRow(
-                        title: "终端宿主防误触保护（Ghostty / iTerm2 / Terminal / Warp / WezTerm）",
-                        subtitle: "按 ↩ 强制剥离末尾换行符只粘贴到命令行缓冲区，绝不自动回车执行"
+                        title: "智能分流",
+                        subtitle: "按提示词面板快捷键时，有选中文字则进入动作面板。VS Code 等编辑器在无选区时 ⌘C 会复制整行，可能被当作选区"
                     ) {
-                        HStack(spacing: 8) {
-                            Toggle("⌥Space 智能分流", isOn: $model.general.smartDispatch)
-                                .toggleStyle(.checkbox)
-                                .font(.system(size: 12))
-                            SettingsPillBadge(text: "已强制开启", tone: .ok)
-                        }
+                        Toggle("开启", isOn: $model.general.smartDispatch)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
                     }
                     cardDivider
                     cardRow(
@@ -697,6 +710,55 @@ private struct GeneralTab: View {
                                 .font(.system(size: 12, design: .monospaced))
                                 .frame(width: 240)
                         }
+                    }
+                }
+
+                // 终端命令（可选功能，spec 16.1）
+                sectionHeader("终端命令（可选功能，默认关闭）")
+                SettingsWhiteCard {
+                    cardRow(
+                        title: "启用终端命令",
+                        subtitle: "开启后面板顶部出现「终端命令」页，可检索、填参、投递命令；保存后生效"
+                    ) {
+                        Toggle("开启", isOn: $model.general.commandsEnabled)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "扫描 ~/.zshrc",
+                        subtitle: "只读取 alias 与函数，不修改文件；export 与变量赋值行不读取"
+                    ) {
+                        Toggle("开启", isOn: $model.general.scanZshrc)
+                            .toggleStyle(.checkbox).font(.system(size: 12))
+                            .disabled(!model.general.commandsEnabled)
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "扫描 ~/scripts 与 ~/.local/bin",
+                        subtitle: "只读取脚本文件头注释与目录下 README.md"
+                    ) {
+                        Toggle("开启", isOn: $model.general.scanScripts)
+                            .toggleStyle(.checkbox).font(.system(size: 12))
+                            .disabled(!model.general.commandsEnabled)
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "读取 Paste 收藏看板",
+                        subtitle: "需要读取 Paste.app 的数据库，可能触发系统授权"
+                    ) {
+                        Toggle("开启", isOn: $model.general.scanPastePinboards)
+                            .toggleStyle(.checkbox).font(.system(size: 12))
+                            .disabled(!model.general.commandsEnabled)
+                    }
+                    cardDivider
+                    cardRow(
+                        title: "⌘K 让模型生成命令",
+                        subtitle: "按 ⌘K 时，把搜索框中的文字发送给所选模型服务；本机命令不发送"
+                    ) {
+                        Toggle("开启", isOn: $model.general.aiGenerate)
+                            .toggleStyle(.checkbox).font(.system(size: 12))
+                            .disabled(!model.general.commandsEnabled)
                     }
                 }
 
@@ -1125,14 +1187,16 @@ private struct ProviderDetailPane: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
                     }
-                    fieldBox("⌘K 命令生成/解释专用路由") {
-                        Picker("", selection: $model.general.commandProvider) {
-                            Text("跟随全局默认服务 (\(model.defaultProvider))").tag("")
-                            ForEach(model.providerNames, id: \.self) { name in
-                                Text("指定使用：\(name)").tag(name)
+                    if model.savedCommandsEnabled {
+                        fieldBox("⌘K 命令生成/解释专用路由") {
+                            Picker("", selection: $model.general.commandProvider) {
+                                Text("跟随全局默认服务 (\(model.defaultProvider))").tag("")
+                                ForEach(model.providerNames, id: \.self) { name in
+                                    Text("指定使用：\(name)").tag(name)
+                                }
                             }
+                            .labelsHidden()
                         }
-                        .labelsHidden()
                     }
                 }
 

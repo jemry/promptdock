@@ -10,12 +10,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let commandPanelHotkeyID: UInt32 = 3
     /// commands.yaml 纯文本库（自定义命令 + AI 沉淀 + 自动项覆盖层）。
     private var commandStoreData = CommandStoreData()
-    /// 合并后的可见命令目录（zshrc / 脚本 / Paste 看板 / 自定义 / 覆盖层），面板统一检索用。
-    private var commandCatalog: [CommandItem] = []
-    /// 包含已隐藏条目的全量命令目录，供设置后台「显示已隐藏条目」恢复与编辑用。
-    private var fullCommandCatalog: [CommandItem] = []
-    /// 最近一次 Paste 看板同步诊断状态（Schema 变更或无权限时在设置页顶部醒目告警）。
-    private var lastPasteSyncStatus: PasteSyncStatus?
+    /// 装配好的命令目录（spec 16.4）；总开关关闭时为空。
+    private var commandCatalogData = CommandCatalog.empty
+    /// 面板检索用（不含隐藏条目）。
+    private var commandCatalog: [CommandItem] { commandCatalogData.visible }
+    /// 设置页用（含隐藏条目）。
+    private var fullCommandCatalog: [CommandItem] { commandCatalogData.all }
+    /// 最近一次 Paste 看板读取状态（Schema 变更或无权限时告警）。
+    private var lastPasteSyncStatus: PasteSyncStatus? { commandCatalogData.pasteStatus }
+    /// 命令目录装配序号：后台装配完成时只采用最新一次的结果。
+    private var commandCatalogGeneration = 0
+    private var commandSettings: CommandScanSettings { state.library.settings.commands }
     /// 版本号以应用包 Info.plist 为准（构建时由 git tag 写入）。
     private static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? PromptDockCore.version
 
@@ -151,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 default: break
                 }
             }
-            if url.host == "commands" {
+            if url.host == "commands", commandSettings.enabled {
                 toggleCommandPanel(forceOpen: true)
                 let q = value("q")
                 if !q.isEmpty { panel.model.query = q }
@@ -656,12 +661,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func registerHotkeysIfChanged() {
         guard !hotkeysPaused else { return }
         let config = state.library.settings.hotkeys
-        let commandSpec = config.commandPanel ?? "option+c"
-        let entries: [(UInt32, String, () -> Void)] = [
+        var entries: [(UInt32, String, () -> Void)] = [
             (Self.promptPanelHotkeyID, config.promptPanel, { [weak self] in self?.togglePanel() }),
             (Self.actionPanelHotkeyID, config.actionPanel, { [weak self] in self?.toggleActionPanel() }),
-            (Self.commandPanelHotkeyID, commandSpec, { [weak self] in self?.toggleCommandPanel() }),
         ]
+        // 命令页直达（spec 16.1）：总开关开启且填写了快捷键才注册
+        if commandSettings.enabled, let commandSpec = config.commandPanel, !commandSpec.isEmpty {
+            entries.append((Self.commandPanelHotkeyID, commandSpec, { [weak self] in self?.toggleCommandPanel() }))
+        } else if registeredHotkeys[Self.commandPanelHotkeyID] != nil {
+            hotkeys.unregister(id: Self.commandPanelHotkeyID)
+            registeredHotkeys[Self.commandPanelHotkeyID] = nil
+            hotkeyErrors[Self.commandPanelHotkeyID] = nil
+            Log.info("命令页快捷键已注销")
+        }
         for (id, text, action) in entries where registeredHotkeys[id] != text {
             do {
                 let spec = try HotkeySpec.parse(text)
@@ -754,6 +766,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// ⌥C 终端命令直达：统一检索面板并定位「终端命令」组（⇥ 可切到「服务器与凭据」）。
     private func toggleCommandPanel(forceOpen: Bool = false) {
+        guard commandSettings.enabled else { return }
         if panel.isVisible && !forceOpen { panel.hide(); return }
         var notices: [String] = []
         if state.error != nil { notices.append("配置文件有错误，当前使用上次加载成功的版本（详见菜单栏）") }
@@ -972,54 +985,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 装配完整命令目录：commands.yaml 纯文本库 + .zshrc / 脚本目录自动扫描 + Paste 看板（~/.secrets 0600）。
-    private func reloadCommandCatalog(forceSyncPaste: Bool = false) {
-        commandStoreData = CommandStore.load(from: Paths.commandsFile)
-        let settings = state.library.settings.commands
+    /// 装配命令目录（spec 16.4、16.9）：总开关关闭时不读取任何来源；开启时在后台读取，完成后回主线程更新。
+    private func reloadCommandCatalog(forceSyncPaste: Bool = false, completion: (() -> Void)? = nil) {
+        let settings = commandSettings
+        panel.commandsEnabled = settings.enabled
+        panel.aiGenerateEnabled = settings.aiGenerateActive
+        commandCatalogGeneration += 1
+        let generation = commandCatalogGeneration
+        guard settings.enabled else {
+            applyCommandCatalog(.empty)
+            completion?()
+            return
+        }
+        let commandsFile = Paths.commandsFile
+        let sources = CommandCatalogSources(
+            zshrc: { ShellCommandScanner.scanZshrc(at: Paths.zshrcFile) },
+            scripts: {
+                ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
+                    + ShellCommandScanner.scanScriptsDirectory(at: Paths.localBinDir, displayPrefix: "~/.local/bin")
+            },
+            pinboards: {
+                // 任务 9 改为只在内存中读取（spec 16.5）；此处暂沿用原逻辑
+                var status: PasteSyncStatus? = nil
+                if forceSyncPaste { status = PastePinboardReader.syncWithStatus() }
+                var items = PastePinboardReader.loadItems(autoSyncIfMissing: false)
+                if items.isEmpty && !forceSyncPaste {
+                    status = PastePinboardReader.syncWithStatus()
+                    items = PastePinboardReader.loadItems(autoSyncIfMissing: false)
+                }
+                return CommandPinboardRead(items: items, status: status ?? PasteSyncStatus(ok: true, count: items.count))
+            },
+            store: { CommandStore.load(from: commandsFile) }
+        )
+        Task { @MainActor [weak self] in
+            let catalog = await Task.detached(priority: .userInitiated) {
+                CommandCatalogAssembler.assemble(settings, sources: sources)
+            }.value
+            guard let self, generation == self.commandCatalogGeneration else { return }
+            self.applyCommandCatalog(catalog)
+            completion?()
+        }
+    }
 
-        var auto: [CommandItem] = []
-        if settings.scanZshrc {
-            auto += ShellCommandScanner.scanZshrc(at: Paths.zshrcFile)
+    private func applyCommandCatalog(_ catalog: CommandCatalog) {
+        commandCatalogData = catalog
+        commandStoreData = catalog.store
+        panel.model.setCommandItems(commandSettings.enabled ? catalog.visible : [])
+        if let err = catalog.pasteStatus?.error { Log.error("Paste 看板读取告警：\(err)") }
+        if commandSettings.enabled {
+            let sensitive = catalog.visible.filter(\.sensitive).count
+            Log.info("命令目录装配完成：可见 \(catalog.visible.count) 条（凭据 \(sensitive) 条）/ 全量 \(catalog.all.count) 条")
         }
-        if settings.scanScripts {
-            auto += ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
-            auto += ShellCommandScanner.scanScriptsDirectory(at: Paths.localBinDir, displayPrefix: "~/.local/bin")
-        }
-        var pins: [CommandItem] = []
-        if settings.scanPastePinboards {
-            if forceSyncPaste {
-                let status = PastePinboardReader.syncWithStatus()
-                lastPasteSyncStatus = status
-                if let err = status.error {
-                    Log.error("Paste 看板同步告警：\(err)")
-                }
-            }
-            let loaded = PastePinboardReader.loadItems(autoSyncIfMissing: false)
-            if loaded.isEmpty {
-                if !forceSyncPaste {
-                    let status = PastePinboardReader.syncWithStatus()
-                    lastPasteSyncStatus = status
-                    pins = PastePinboardReader.loadItems(autoSyncIfMissing: false)
-                }
-                if pins.isEmpty {
-                    Log.info("Paste 看板读取为空：\(lastPasteSyncStatus?.error ?? "无记录")")
-                }
-            } else {
-                pins = loaded
-                if lastPasteSyncStatus == nil {
-                    lastPasteSyncStatus = PasteSyncStatus(ok: true, count: pins.count)
-                }
-                let sensitiveCount = pins.filter { $0.sensitive }.count
-                Log.info("Paste 看板加载 \(pins.count) 条（含凭据 \(sensitiveCount) 条）")
-            }
-        } else {
-            lastPasteSyncStatus = nil
-        }
-        auto = ShellCommandScanner.deduplicate(auto)
-        commandCatalog = CommandStore.mergeCatalog(store: commandStoreData, autoItems: auto, pinboardItems: pins, includeHidden: false)
-        fullCommandCatalog = CommandStore.mergeCatalog(store: commandStoreData, autoItems: auto, pinboardItems: pins, includeHidden: true)
-        panel.model.setCommandItems(commandCatalog)
-        Log.info("命令目录装配完成：可见 \(commandCatalog.count) 条 / 全量 \(fullCommandCatalog.count) 条")
     }
 
     /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘C 仅复制。
@@ -1196,8 +1212,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        // 非命令选中项上 ⌘K 同样可用：把搜索框的自然语言描述交给模型
-        if command == .askAICommand, model.phase == .choosing, !model.isFormActive {
+        // ⌘K 只在命令页生效（控制器已按开关和所在页放行，spec 16.3）
+        if command == .askAICommand, commandSettings.aiGenerateActive, model.domain == .commands || model.domain == .ai,
+           model.phase == .choosing, !model.isFormActive {
             askAIForCommand()
             return
         }
@@ -1551,10 +1568,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let hotkeys = state.library.settings.hotkeys
         let promptKey = (try? HotkeySpec.parse(hotkeys.promptPanel))?.displayString ?? ""
-        let cmdKey = (try? HotkeySpec.parse(hotkeys.commandPanel ?? "option+c"))?.displayString ?? ""
+        let cmdKey = hotkeys.commandPanel.flatMap { try? HotkeySpec.parse($0) }?.displayString ?? ""
         let actionKey = (try? HotkeySpec.parse(hotkeys.actionPanel))?.displayString ?? ""
-        menu.addItem(item("打开统一检索面板    \(promptKey)", #selector(menuShowPanel)))
-        menu.addItem(item("打开终端命令面板    \(cmdKey)", #selector(menuShowCommandPanel)))
+        if commandSettings.enabled {
+            menu.addItem(item("打开统一检索面板    \(promptKey)", #selector(menuShowPanel)))
+            menu.addItem(item("打开终端命令面板    \(cmdKey)", #selector(menuShowCommandPanel)))
+        } else {
+            menu.addItem(item("打开 Prompt 面板    \(promptKey)", #selector(menuShowPanel)))
+        }
         menu.addItem(disabled("选中文字动作    \(actionKey)"))
         menu.addItem(item("新建日程…", #selector(menuNewSchedule)))
         menu.addItem(.separator())
@@ -1565,7 +1586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for message in hotkeyErrors.values.sorted() {
             menu.addItem(disabled("⚠️ \(message)"))
         }
-        if let pasteErr = lastPasteSyncStatus?.error, lastPasteSyncStatus?.schemaMismatch == true {
+        if commandSettings.enabled, let pasteErr = lastPasteSyncStatus?.error, lastPasteSyncStatus?.schemaMismatch == true {
             menu.addItem(disabled("⚠️ \(pasteErr)"))
         }
         if !state.warnings.isEmpty {
@@ -1575,12 +1596,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             warningsItem.submenu = sub
             menu.addItem(warningsItem)
         }
-        let sensitiveCount = commandCatalog.filter(\.sensitive).count
-        menu.addItem(disabled("已加载 \(state.library.prompts.count) 条提示词 · \(commandCatalog.count - sensitiveCount) 条命令 · \(sensitiveCount) 条凭据"))
+        if commandSettings.enabled {
+            let sensitiveCount = commandCatalog.filter(\.sensitive).count
+            menu.addItem(disabled("已加载 \(state.library.prompts.count) 条提示词 · \(commandCatalog.count - sensitiveCount) 条命令 · \(sensitiveCount) 条凭据"))
+        } else {
+            menu.addItem(disabled("已加载 \(state.library.prompts.count) 条提示词"))
+        }
         menu.addItem(.separator())
 
         menu.addItem(item("设置…", #selector(menuSettings)))
-        menu.addItem(item("终端命令与看板…", #selector(menuCommandSettings)))
+        if commandSettings.enabled {
+            menu.addItem(item("终端命令与看板…", #selector(menuCommandSettings)))
+        }
         menu.addItem(item("调用历史…", #selector(menuHistory)))
         menu.addItem(item("编辑提示词…", #selector(menuEdit)))
         menu.addItem(item("重新加载", #selector(menuReload)))
@@ -1657,16 +1684,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.commandStoreData = store
                 do {
                     try CommandStore.save(store, to: Paths.commandsFile)
-                    self.reloadCommandCatalog()
-                    self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
+                    self.reloadCommandCatalog { [weak self] in
+                        guard let self else { return }
+                        self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
+                    }
                 } catch {
                     Log.error("命令库写盘失败：\(error.localizedDescription)")
                 }
             },
-            onRescanCommands: { [weak self] in
-                guard let self else { return ([], CommandStoreData(), nil) }
-                self.reloadCommandCatalog(forceSyncPaste: true)
-                return (self.fullCommandCatalog, self.commandStoreData, self.lastPasteSyncStatus)
+            onRescanCommands: { [weak self] done in
+                guard let self else { return }
+                self.reloadCommandCatalog(forceSyncPaste: true) { [weak self] in
+                    guard let self else { return }
+                    done(self.commandCatalogData)
+                }
             },
             onCopyHistory: { PasteService.copy($0) },
             onClearHistory: { [weak self] in
