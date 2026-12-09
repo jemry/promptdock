@@ -163,6 +163,18 @@ public enum PromptLibraryParser {
             if let v = cmds["scan_zshrc"] as? Bool { settings.commands.scanZshrc = v }
             if let v = cmds["scan_scripts"] as? Bool { settings.commands.scanScripts = v }
             if let v = cmds["scan_paste_pinboards"] as? Bool { settings.commands.scanPastePinboards = v }
+            if let arr = cmds["extra_shell_files"] as? [Any] {
+                settings.commands.extraShellFiles = arr.compactMap { optionalText($0) }
+            } else if let s = optionalText(cmds["extra_shell_files"]) {
+                settings.commands.extraShellFiles = s.split(whereSeparator: { ",，;；\n".contains($0) })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+            if let arr = cmds["extra_script_dirs"] as? [Any] {
+                settings.commands.extraScriptDirs = arr.compactMap { optionalText($0) }
+            } else if let s = optionalText(cmds["extra_script_dirs"]) {
+                settings.commands.extraScriptDirs = s.split(whereSeparator: { ",，;；\n".contains($0) })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
         }
         if let clip = dict["clip_archive"] as? [String: Any] {
             if let v = optionalText(clip["dir"]) { settings.clipArchive.dir = v }

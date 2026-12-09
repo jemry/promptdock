@@ -709,3 +709,5 @@ promot-management/
   - `OutputMode.isLocalAction` 标识免模型本地直出模式；`SettingsWindow` 动作编辑页与 `ConfigWriter` 同步支持读写。
 - **Paste SQLite Schema 版本探测（`PasteSyncStatus`）**：
   - 同步前校验核心表/列结构与 ZLIB 解码非空率；当 Paste 升级变更库表结构导致解析不兼容时返回 `schemaMismatch = true` 与明确错误提示，避免静默清空本地 `0600` 缓存。
+
+- `settings.commands.extra_shell_files` / `extra_script_dirs`：支持用户添加额外 Shell 配置文件与脚本扫描目录，并对命令源挂载 `FileWatcher` 实现 0.3s 防抖实时热重扫。

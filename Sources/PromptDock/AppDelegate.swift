@@ -37,6 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 调用历史存储（懒加载，打开失败只记日志不影响主流程）。
     private var historyStore: HistoryStore?
     private var watcher: FileWatcher?
+    private var commandWatchers: [FileWatcher] = []
+    private var watchedCommandKey = ""
     private var hotkeyErrors: [UInt32: String] = [:]
     private var registeredHotkeys: [UInt32: String] = [:]
     /// 设置窗口录制快捷键期间暂停全局快捷键（spec 9.5），否则录不到已注册的组合。
@@ -980,10 +982,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var auto: [CommandItem] = []
         if settings.scanZshrc {
             auto += ShellCommandScanner.scanZshrc(at: Paths.zshrcFile)
+            for raw in settings.extraShellFiles {
+                let expanded = (raw as NSString).expandingTildeInPath
+                let url = URL(fileURLWithPath: expanded)
+                let label = VocabularyLocator.display(url)
+                auto += ShellCommandScanner.scanZshrc(at: url, displayPrefix: label)
+            }
         }
         if settings.scanScripts {
             auto += ShellCommandScanner.scanScriptsDirectory(at: Paths.scriptsDir, displayPrefix: "~/scripts")
             auto += ShellCommandScanner.scanScriptsDirectory(at: Paths.localBinDir, displayPrefix: "~/.local/bin")
+            for raw in settings.extraScriptDirs {
+                let expanded = (raw as NSString).expandingTildeInPath
+                let url = URL(fileURLWithPath: expanded, isDirectory: true)
+                let label = VocabularyLocator.display(url)
+                auto += ShellCommandScanner.scanScriptsDirectory(at: url, displayPrefix: label)
+            }
         }
         var pins: [CommandItem] = []
         if settings.scanPastePinboards {
@@ -1019,7 +1033,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         commandCatalog = CommandStore.mergeCatalog(store: commandStoreData, autoItems: auto, pinboardItems: pins, includeHidden: false)
         fullCommandCatalog = CommandStore.mergeCatalog(store: commandStoreData, autoItems: auto, pinboardItems: pins, includeHidden: true)
         panel.model.setCommandItems(commandCatalog)
+        armCommandWatchersIfNeeded()
         Log.info("命令目录装配完成：可见 \(commandCatalog.count) 条 / 全量 \(fullCommandCatalog.count) 条")
+    }
+
+    /// 自动热重扫监听：commands.yaml、~/.zshrc、脚本目录及用户自定义扫描路径发生变化时 0.3s 防抖重扫。
+    private func armCommandWatchersIfNeeded() {
+        let s = state.library.settings.commands
+        var singleTargets: [URL] = [Paths.commandsFile]
+        if s.scanZshrc {
+            singleTargets.append(Paths.zshrcFile)
+            for raw in s.extraShellFiles {
+                singleTargets.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath))
+            }
+        }
+        if s.scanScripts {
+            singleTargets.append(Paths.scriptsDir)
+            singleTargets.append(Paths.localBinDir)
+            for raw in s.extraScriptDirs {
+                singleTargets.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
+            }
+        }
+        let key = singleTargets.map(\.path).joined(separator: "|")
+        guard key != watchedCommandKey else { return }
+        watchedCommandKey = key
+        commandWatchers.forEach { $0.cancel() }
+        commandWatchers = singleTargets
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+            .map { target in
+                FileWatcher(file: target, watchParentDir: target == Paths.commandsFile) { [weak self] in
+                    guard let self else { return }
+                    Log.info("检测到命令源变更（\(target.lastPathComponent)），自动热重扫")
+                    self.reloadCommandCatalog()
+                    self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
+                }
+            }
     }
 
     /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘C 仅复制。
