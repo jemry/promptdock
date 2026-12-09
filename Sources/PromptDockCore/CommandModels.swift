@@ -191,6 +191,26 @@ public struct CommandOverride: Codable, Sendable, Equatable {
     }
 }
 
+extension CommandOverride {
+    /// 设置页保存编辑时生成覆盖层（spec 16.5）：只写本次改动的字段，保留已有覆盖；
+    /// Paste 条目不写命令原文。没有任何覆盖时返回 nil。
+    /// - Parameters:
+    ///   - shown: 编辑前显示的条目（已应用原覆盖层）。
+    ///   - edited: 编辑后的条目。
+    public static func updated(_ existing: CommandOverride?, from shown: CommandItem, to edited: CommandItem) -> CommandOverride? {
+        var ov = existing ?? CommandOverride()
+        if edited.title != shown.title { ov.title = edited.title }
+        if edited.cmd != shown.cmd, shown.sourceKind != .pinboard { ov.cmd = edited.cmd }
+        if shown.sourceKind == .pinboard { ov.cmd = nil }
+        if edited.category != shown.category { ov.category = edited.category }
+        if edited.keywords != shown.keywords { ov.keywords = edited.keywords }
+        if edited.desc != shown.desc { ov.desc = edited.desc }
+        if edited.comment != shown.comment { ov.comment = edited.comment }
+        if edited.hidden != shown.hidden { ov.hidden = edited.hidden }
+        return ov == CommandOverride() ? nil : ov
+    }
+}
+
 /// 双向兼容 `<param>` 与 `{{param}}` 参数占位符提取及渲染。
 public enum CommandParameterParser {
     private static let angleRegex = try! NSRegularExpression(pattern: #"<([A-Za-z0-9_.\-]+)>"#)

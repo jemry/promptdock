@@ -139,11 +139,11 @@ public enum CommandStore {
 
     public static func applyOverride(_ ov: CommandOverride, to item: inout CommandItem) {
         if let t = ov.title, !t.isEmpty { item.title = t }
-        if let c = ov.cmd, !c.isEmpty { item.cmd = c }
+        // Paste 条目的内容以 Paste 为准，覆盖层不能替换（spec 16.5）
+        if let c = ov.cmd, !c.isEmpty, item.sourceKind != .pinboard { item.cmd = c }
         if let cat = ov.category, !cat.isEmpty { item.category = cat }
-        if let kws = ov.keywords {
-            item.keywords = ShellCommandScanner.mergeUniqueTokens(kws + item.keywords)
-        }
+        // 替换语义：允许删除关键词（spec 16.5）
+        if let kws = ov.keywords { item.keywords = ShellCommandScanner.mergeUniqueTokens(kws) }
         if let d = ov.desc, !d.isEmpty { item.desc = d }
         if let cmt = ov.comment, !cmt.isEmpty { item.comment = cmt }
         if let h = ov.hidden { item.hidden = h }

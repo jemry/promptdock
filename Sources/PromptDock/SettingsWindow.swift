@@ -241,6 +241,8 @@ final class SettingsModel {
     var cmdSensitive = false
     var cmdSourceLabel = ""
     var cmdIsDeletable = false
+    /// Paste 条目：命令内容只读，以 Paste 为准（spec 16.7）。
+    var cmdIsPinboard = false
     var cmdWarn = false
     private(set) var commandStore = CommandStoreData()
     /// 提交对 commands.yaml 的增量修改（spec 16.5）：成功返回 nil，失败返回错误信息。
@@ -338,7 +340,7 @@ final class SettingsModel {
         guard let i = selectedCommandIndex else {
             cmdTitle = ""; cmdText = ""; cmdCategory = ""; cmdKeywords = ""
             cmdDesc = ""; cmdComment = ""; cmdHidden = false; cmdSensitive = false
-            cmdSourceLabel = ""; cmdIsDeletable = false; cmdWarn = false
+            cmdSourceLabel = ""; cmdIsDeletable = false; cmdWarn = false; cmdIsPinboard = false
             return
         }
         let cmd = commandRows[i]
@@ -347,6 +349,7 @@ final class SettingsModel {
         cmdDesc = cmd.desc; cmdComment = cmd.comment
         cmdHidden = cmd.hidden; cmdSensitive = cmd.sensitive
         cmdSourceLabel = cmd.sourceLabel; cmdWarn = cmd.warn
+        cmdIsPinboard = cmd.sourceKind == .pinboard
         // 只有写在 commands.yaml 里的条目可删除；内置示例只能隐藏
         cmdIsDeletable = commandStore.custom.contains { $0.id == cmd.id }
     }
@@ -369,7 +372,7 @@ final class SettingsModel {
         let keywords = cmdKeywords.split(whereSeparator: { ",，、 ".contains($0) }).map(String.init)
         var updated = original
         updated.title = cmdTitle.trimmingCharacters(in: .whitespaces)
-        updated.cmd = cmdText
+        if !cmdIsPinboard { updated.cmd = cmdText }
         updated.category = cmdCategory.trimmingCharacters(in: .whitespaces)
         updated.keywords = keywords
         updated.desc = cmdDesc
@@ -387,15 +390,9 @@ final class SettingsModel {
             // 自定义命令（含刚新增未保存的）直接写 custom 层
             edit = .upsertCustom(updated)
         } else {
-            var ov = commandStore.overrides[original.id] ?? CommandOverride()
-            ov.title = updated.title
-            ov.cmd = updated.cmd
-            ov.category = updated.category
-            ov.keywords = updated.keywords
-            ov.desc = updated.desc
-            ov.comment = updated.comment
-            ov.hidden = updated.hidden
-            edit = .setOverride(key: original.id, ov)
+            // 只写本次改动的字段；Paste 条目不写命令原文（spec 16.5）
+            edit = .setOverride(key: original.id,
+                                CommandOverride.updated(commandStore.overrides[original.id], from: original, to: updated))
         }
         if let error = onCommandEdits?([edit]) {
             show(error, error: true)
@@ -1503,17 +1500,20 @@ private struct CommandDetailPane: View {
                     }
                 }
 
-                cmdField(model.cmdSensitive ? "凭据内容（默认遮罩保护）" : "命令内容 / 模板（支持 <param> 与 {{param}} 原地填空槽）") {
+                cmdField(model.cmdIsPinboard ? "内容（只读，请在 Paste 中修改）"
+                         : model.cmdSensitive ? "凭据内容（默认遮罩保护）" : "命令内容 / 模板（支持 <param> 与 {{param}} 原地填空槽）") {
                     if model.cmdSensitive {
                         HStack(spacing: 8) {
                             if model.cmdRevealSensitive {
                                 TextField("凭据明文", text: $model.cmdText)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 12.5, design: .monospaced))
+                                    .disabled(model.cmdIsPinboard)
                             } else {
                                 SecureField("凭据已遮罩", text: $model.cmdText)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.system(size: 12.5, design: .monospaced))
+                                    .disabled(model.cmdIsPinboard)
                             }
                             GlassActionButton(title: model.cmdRevealSensitive ? "🙈 隐藏明文" : "👁 显示明文") {
                                 model.cmdRevealSensitive.toggle()
@@ -1529,6 +1529,7 @@ private struct CommandDetailPane: View {
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
                             .lineLimit(2...4)
+                            .disabled(model.cmdIsPinboard)
                     }
                 }
 
