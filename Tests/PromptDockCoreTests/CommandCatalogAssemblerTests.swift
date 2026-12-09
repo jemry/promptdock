@@ -29,8 +29,8 @@ import Testing
             },
             store: {
                 calls.hit("store")
-                return CommandStoreData(custom: [self.item("cmd:c", "c", .custom),
-                                                 self.item("cmd:h", "h", .custom, hidden: true)])
+                return .loaded(CommandStoreData(custom: [self.item("cmd:c", "c", .custom),
+                                                         self.item("cmd:h", "h", .custom, hidden: true)]))
             }
         )
     }
@@ -49,9 +49,29 @@ import Testing
         let catalog = CommandCatalogAssembler.assemble(CommandScanSettings(enabled: true), sources: sources(calls))
         #expect(calls.count("store") == 1)
         #expect(calls.count("zshrc") == 0 && calls.count("scripts") == 0 && calls.count("pinboards") == 0)
-        #expect(catalog.visible.map(\.id) == ["cmd:c"])
-        #expect(catalog.all.map(\.id) == ["cmd:c", "cmd:h"])
+        let builtIns = CommandStore.defaultCheatsheet().map(\.id)
+        #expect(catalog.visible.map(\.id) == ["cmd:c"] + builtIns)
+        #expect(catalog.all.map(\.id) == ["cmd:c", "cmd:h"] + builtIns)
+        #expect(catalog.store.custom.map(\.id) == ["cmd:c", "cmd:h"])   // 内置示例不进文件数据
         #expect(catalog.pasteStatus == nil)
+        #expect(catalog.storeError == nil)
+    }
+
+    @Test func invalidStoreReportsErrorAndKeepsScannedItems() {
+        var src = sources(Calls())
+        src.store = { .invalid("格式有误") }
+        let catalog = CommandCatalogAssembler.assemble(CommandScanSettings(enabled: true, scanZshrc: true), sources: src)
+        #expect(catalog.storeError == "格式有误")
+        #expect(catalog.store == CommandStoreData())
+        #expect(catalog.visible.contains { $0.id == "auto:zshrc:a" })
+    }
+
+    @Test func builtInCanBeHiddenByOverride() {
+        var src = sources(Calls())
+        src.store = { .loaded(CommandStoreData(overrides: ["cmd:port-listen": CommandOverride(hidden: true)])) }
+        let catalog = CommandCatalogAssembler.assemble(CommandScanSettings(enabled: true), sources: src)
+        #expect(!catalog.visible.contains { $0.id == "cmd:port-listen" })
+        #expect(catalog.all.contains { $0.id == "cmd:port-listen" })
     }
 
     @Test func eachSourceReadOnlyWhenItsSwitchIsOn() {

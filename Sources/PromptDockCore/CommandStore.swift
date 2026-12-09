@@ -13,30 +13,19 @@ public struct CommandStoreData: Codable, Sendable, Equatable {
         self.custom = custom
         self.overrides = overrides
     }
+
+    enum CodingKeys: String, CodingKey { case version, custom, overrides }
+
+    /// 顶层各字段均可缺省（spec 16.5）。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        custom = try c.decodeIfPresent([CommandItem].self, forKey: .custom) ?? []
+        overrides = try c.decodeIfPresent([String: CommandOverride].self, forKey: .overrides) ?? [:]
+    }
 }
 
 public enum CommandStore {
-    public static func load(from fileURL: URL) -> CommandStoreData {
-        guard let yaml = try? String(contentsOf: fileURL, encoding: .utf8), !yaml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return CommandStoreData(custom: defaultCheatsheet())
-        }
-        if let decoded = try? YAMLDecoder().decode(CommandStoreData.self, from: yaml) {
-            return decoded
-        }
-        if let jsonData = yaml.data(using: .utf8),
-           let decodedJSON = try? JSONDecoder().decode(CommandStoreData.self, from: jsonData) {
-            return decodedJSON
-        }
-        return CommandStoreData(custom: defaultCheatsheet())
-    }
-
-    public static func save(_ data: CommandStoreData, to fileURL: URL) throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let yaml = try YAMLEncoder().encode(data)
-        try yaml.write(to: fileURL, atomically: true, encoding: .utf8)
-    }
-
     /// 合并自定义命令、`.zshrc`/`scripts` 自动项、Paste 看板与覆盖层，生成完整索引目录。
     public static func mergeCatalog(
         store: CommandStoreData,

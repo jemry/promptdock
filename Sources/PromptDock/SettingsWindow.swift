@@ -18,7 +18,7 @@ final class SettingsWindowController {
               commandCatalog: [CommandItem] = [], commandStore: CommandStoreData = CommandStoreData(),
               pasteSyncStatus: PasteSyncStatus? = nil,
               historyEntries: [HistoryEntry] = [],
-              onCommandsSaved: ((CommandStoreData) -> Void)? = nil,
+              onCommandEdits: (([CommandStoreEdit]) -> String?)? = nil,
               onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)? = nil,
               onCopyHistory: ((String) -> Void)? = nil,
               onClearHistory: (() -> Void)? = nil,
@@ -33,7 +33,7 @@ final class SettingsWindowController {
         model.pasteSyncStatus = pasteSyncStatus
         model.loadCommands(catalog: commandCatalog, store: commandStore)
         model.historyEntries = historyEntries
-        model.onCommandsSaved = onCommandsSaved
+        model.onCommandEdits = onCommandEdits
         model.onRescanCommands = onRescanCommands
         model.onCopyHistory = onCopyHistory
         model.onClearHistory = onClearHistory
@@ -243,7 +243,8 @@ final class SettingsModel {
     var cmdIsDeletable = false
     var cmdWarn = false
     private(set) var commandStore = CommandStoreData()
-    var onCommandsSaved: ((CommandStoreData) -> Void)?
+    /// 提交对 commands.yaml 的增量修改（spec 16.5）：成功返回 nil，失败返回错误信息。
+    var onCommandEdits: (([CommandStoreEdit]) -> String?)?
     /// 重新扫描（后台执行，完成后回调，spec 16.7）。
     var onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)?
     var isRescanning = false
@@ -346,7 +347,8 @@ final class SettingsModel {
         cmdDesc = cmd.desc; cmdComment = cmd.comment
         cmdHidden = cmd.hidden; cmdSensitive = cmd.sensitive
         cmdSourceLabel = cmd.sourceLabel; cmdWarn = cmd.warn
-        cmdIsDeletable = cmd.sourceKind == .custom || cmd.sourceKind == .aiArchived
+        // 只有写在 commands.yaml 里的条目可删除；内置示例只能隐藏
+        cmdIsDeletable = commandStore.custom.contains { $0.id == cmd.id }
     }
 
     func addCustomCommand() {
@@ -355,7 +357,6 @@ final class SettingsModel {
             id: "cmd:custom-\(stamp)", sourceKind: .custom, sourceLabel: "自定义",
             title: "新命令", cmd: "echo <参数>", category: "个人脚本",
             keywords: [], desc: "", comment: "")
-        commandStore.custom.insert(item, at: 0)
         commandRows.insert(item, at: 0)
         commandSelection = item.id
         syncCommandDraft()
@@ -380,8 +381,11 @@ final class SettingsModel {
             title: updated.title, desc: updated.desc, comment: updated.comment,
             cmd: updated.cmd, sensitive: updated.sensitive)
 
-        if let idx = commandStore.custom.firstIndex(where: { $0.id == original.id }) {
-            commandStore.custom[idx] = updated
+        let edit: CommandStoreEdit
+        let isBuiltIn = CommandStore.defaultCheatsheet().contains { $0.id == original.id }
+        if (original.sourceKind == .custom || original.sourceKind == .aiArchived) && !isBuiltIn {
+            // 自定义命令（含刚新增未保存的）直接写 custom 层
+            edit = .upsertCustom(updated)
         } else {
             var ov = commandStore.overrides[original.id] ?? CommandOverride()
             ov.title = updated.title
@@ -391,20 +395,26 @@ final class SettingsModel {
             ov.desc = updated.desc
             ov.comment = updated.comment
             ov.hidden = updated.hidden
-            commandStore.overrides[original.id] = ov
+            edit = .setOverride(key: original.id, ov)
+        }
+        if let error = onCommandEdits?([edit]) {
+            show(error, error: true)
+            return
         }
         commandRows[i] = updated
-        onCommandsSaved?(commandStore)
         show("命令已保存并生效", error: false)
     }
 
     func deleteSelectedCommand() {
         guard let i = selectedCommandIndex, cmdIsDeletable else { return }
-        commandStore.custom.removeAll { $0.id == commandSelection }
+        guard let id = commandSelection else { return }
+        if let error = onCommandEdits?([.deleteCustom(id: id)]) {
+            show(error, error: true)
+            return
+        }
         commandRows.remove(at: i)
         commandSelection = commandRows.first?.id
         syncCommandDraft()
-        onCommandsSaved?(commandStore)
         show("已删除", error: false)
     }
 

@@ -56,7 +56,7 @@ public enum ConfigWriter {
         return try update(text, from: current, to: target)
     }
 
-    private static func replaceSection(_ key: String, with block: String, in lines: inout [String], insertAfter anchor: String?) throws {
+    static func replaceSection(_ key: String, with block: String, in lines: inout [String], insertAfter anchor: String?) throws {
         if let start = lines.firstIndex(where: { isTopLevelKey($0, key) }) {
             var end = start + 1
             while end < lines.count, !isTopLevelLine(lines[end]) { end += 1 }

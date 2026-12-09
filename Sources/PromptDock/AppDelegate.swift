@@ -975,14 +975,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keywords: kws,
             desc: title
         )
-        commandStoreData.custom.insert(item, at: 0)
+        return applyCommandEdits([.upsertCustom(item)])
+    }
+
+    /// commands.yaml 唯一写入口（spec 16.5）：基于磁盘当前内容应用增量修改，成功后重新装配目录。
+    /// 成功返回 nil，失败返回给用户看的错误信息。
+    @discardableResult
+    private func applyCommandEdits(_ edits: [CommandStoreEdit], completion: (() -> Void)? = nil) -> String? {
         do {
-            try CommandStore.save(commandStoreData, to: Paths.commandsFile)
-            reloadCommandCatalog()
-            return nil
+            try CommandStoreFile.apply(edits, to: Paths.commandsFile)
         } catch {
-            return "写入 commands.yaml 失败：\(error.localizedDescription)"
+            Log.error("commands.yaml 写入被拒绝：\(error)")
+            return "写入 commands.yaml 失败：\(error)"
         }
+        reloadCommandCatalog(completion: completion)
+        return nil
     }
 
     /// 装配命令目录（spec 16.4、16.9）：总开关关闭时不读取任何来源；开启时在后台读取，完成后回主线程更新。
@@ -1015,7 +1022,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 return CommandPinboardRead(items: items, status: status ?? PasteSyncStatus(ok: true, count: items.count))
             },
-            store: { CommandStore.load(from: commandsFile) }
+            store: { CommandStoreFile.load(commandsFile) }
         )
         Task { @MainActor [weak self] in
             let catalog = await Task.detached(priority: .userInitiated) {
@@ -1032,6 +1039,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         commandStoreData = catalog.store
         panel.model.setCommandItems(commandSettings.enabled ? catalog.visible : [])
         if let err = catalog.pasteStatus?.error { Log.error("Paste 看板读取告警：\(err)") }
+        if let err = catalog.storeError { Log.error(err) }
         if commandSettings.enabled {
             let sensitive = catalog.visible.filter(\.sensitive).count
             Log.info("命令目录装配完成：可见 \(catalog.visible.count) 条（凭据 \(sensitive) 条）/ 全量 \(catalog.all.count) 条")
@@ -1178,16 +1186,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// AI 候选被实际使用后的自动沉淀：按命令文本在全量目录（含 zshrc/脚本/看板）去重；已有同款命令则把本次自然语言问法并入其搜索词。
     private func archiveAICommand(candidate: CommandItem, naturalQuery: String) {
-        var store = commandStoreData
-        let (id, deduped) = CommandStore.archiveUsedAICommand(
-            candidate: candidate, naturalQuery: naturalQuery, existingCatalog: fullCommandCatalog, store: &store)
+        let catalog = fullCommandCatalog
+        var outcome: (archivedID: String, deduped: Bool)?
         do {
-            try CommandStore.save(store, to: Paths.commandsFile)
-            commandStoreData = store
+            try CommandStoreFile.update(Paths.commandsFile) { store in
+                outcome = CommandStore.archiveUsedAICommand(
+                    candidate: candidate, naturalQuery: naturalQuery, existingCatalog: catalog, store: &store)
+            }
             reloadCommandCatalog()
-            Log.info("AI 命令沉淀：\(id)（\(deduped ? "并入已有命令搜索词" : "新入库")）")
+            if let outcome {
+                Log.info("AI 命令沉淀：\(outcome.archivedID)（\(outcome.deduped ? "并入已有命令搜索词" : "新入库")）")
+            }
         } catch {
-            Log.error("AI 命令沉淀写盘失败：\(error.localizedDescription)")
+            Log.error("AI 命令沉淀写盘被拒绝：\(error)")
         }
     }
 
@@ -1586,6 +1597,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for message in hotkeyErrors.values.sorted() {
             menu.addItem(disabled("⚠️ \(message)"))
         }
+        if commandSettings.enabled, let storeErr = commandCatalogData.storeError {
+            menu.addItem(disabled("⚠️ \(storeErr)（已停止写入）"))
+        }
         if commandSettings.enabled, let pasteErr = lastPasteSyncStatus?.error, lastPasteSyncStatus?.schemaMismatch == true {
             menu.addItem(disabled("⚠️ \(pasteErr)"))
         }
@@ -1679,17 +1693,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             commandCatalog: fullCommandCatalog, commandStore: commandStoreData,
             pasteSyncStatus: lastPasteSyncStatus,
             historyEntries: historyStoreIfEnabled()?.recent() ?? [],
-            onCommandsSaved: { [weak self] store in
-                guard let self else { return }
-                self.commandStoreData = store
-                do {
-                    try CommandStore.save(store, to: Paths.commandsFile)
-                    self.reloadCommandCatalog { [weak self] in
-                        guard let self else { return }
-                        self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
-                    }
-                } catch {
-                    Log.error("命令库写盘失败：\(error.localizedDescription)")
+            onCommandEdits: { [weak self] edits in
+                guard let self else { return "应用已退出" }
+                return self.applyCommandEdits(edits) { [weak self] in
+                    guard let self else { return }
+                    self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
                 }
             },
             onRescanCommands: { [weak self] done in

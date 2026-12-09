@@ -16,12 +16,12 @@ public struct CommandCatalogSources: Sendable {
     public var zshrc: @Sendable () -> [CommandItem]
     public var scripts: @Sendable () -> [CommandItem]
     public var pinboards: @Sendable () -> CommandPinboardRead
-    public var store: @Sendable () -> CommandStoreData
+    public var store: @Sendable () -> CommandStoreLoadResult
 
     public init(zshrc: @escaping @Sendable () -> [CommandItem],
                 scripts: @escaping @Sendable () -> [CommandItem],
                 pinboards: @escaping @Sendable () -> CommandPinboardRead,
-                store: @escaping @Sendable () -> CommandStoreData) {
+                store: @escaping @Sendable () -> CommandStoreLoadResult) {
         self.zshrc = zshrc
         self.scripts = scripts
         self.pinboards = pinboards
@@ -38,14 +38,18 @@ public struct CommandCatalog: Sendable, Equatable {
     public var store: CommandStoreData
     /// 未读取 Paste 看板时为 nil。
     public var pasteStatus: PasteSyncStatus?
+    /// commands.yaml 格式错误时的提示（此时只用自动扫描的结果，写入一律被拒绝）。
+    public var storeError: String?
 
     public static let empty = CommandCatalog(visible: [], all: [], store: CommandStoreData(), pasteStatus: nil)
 
-    public init(visible: [CommandItem], all: [CommandItem], store: CommandStoreData, pasteStatus: PasteSyncStatus?) {
+    public init(visible: [CommandItem], all: [CommandItem], store: CommandStoreData, pasteStatus: PasteSyncStatus?,
+                storeError: String? = nil) {
         self.visible = visible
         self.all = all
         self.store = store
         self.pasteStatus = pasteStatus
+        self.storeError = storeError
     }
 }
 
@@ -54,17 +58,23 @@ public struct CommandCatalog: Sendable, Equatable {
 public enum CommandCatalogAssembler {
     public static func assemble(_ settings: CommandScanSettings, sources: CommandCatalogSources) -> CommandCatalog {
         guard settings.enabled else { return .empty }
-        let store = sources.store()
+        let load = sources.store()
+        let store = load.data
+        // 内置示例只在内存中参与显示，不写入文件（spec 16.4）；用户可用覆盖层隐藏
+        var display = store
+        let ownIDs = Set(store.custom.map(\.id))
+        display.custom += CommandStore.defaultCheatsheet().filter { !ownIDs.contains($0.id) }
         var auto: [CommandItem] = []
         if settings.zshrcActive { auto += sources.zshrc() }
         if settings.scriptsActive { auto += sources.scripts() }
         auto = ShellCommandScanner.deduplicate(auto)
         let pins = settings.pastePinboardsActive ? sources.pinboards() : CommandPinboardRead(items: [], status: nil)
         return CommandCatalog(
-            visible: CommandStore.mergeCatalog(store: store, autoItems: auto, pinboardItems: pins.items, includeHidden: false),
-            all: CommandStore.mergeCatalog(store: store, autoItems: auto, pinboardItems: pins.items, includeHidden: true),
+            visible: CommandStore.mergeCatalog(store: display, autoItems: auto, pinboardItems: pins.items, includeHidden: false),
+            all: CommandStore.mergeCatalog(store: display, autoItems: auto, pinboardItems: pins.items, includeHidden: true),
             store: store,
-            pasteStatus: pins.status
+            pasteStatus: pins.status,
+            storeError: load.errorMessage
         )
     }
 }

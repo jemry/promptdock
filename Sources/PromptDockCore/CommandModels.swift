@@ -113,6 +113,53 @@ public struct CommandItem: Codable, Identifiable, Sendable, Equatable, Hashable 
     }
 }
 
+// MARK: - 文件读写（spec 16.5）
+
+extension CommandItem {
+    enum CodingKeys: String, CodingKey {
+        case id, sourceKind, sourceLabel, title, cmd, category, keywords, desc, comment, explain
+        case sensitive, hidden, warn
+    }
+
+    /// 宽松解码：只要求 id、title、cmd；其余字段取默认值。派生字段（参数、速拷胶囊）不读，按内容重建。
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(String.self, forKey: .id),
+            sourceKind: try c.decodeIfPresent(CommandSourceKind.self, forKey: .sourceKind) ?? .custom,
+            sourceLabel: try c.decodeIfPresent(String.self, forKey: .sourceLabel) ?? "自定义",
+            title: try c.decode(String.self, forKey: .title),
+            cmd: try c.decode(String.self, forKey: .cmd),
+            category: try c.decodeIfPresent(String.self, forKey: .category) ?? ShellCommandScanner.uncategorizedName,
+            keywords: try c.decodeIfPresent([String].self, forKey: .keywords) ?? [],
+            desc: try c.decodeIfPresent(String.self, forKey: .desc) ?? "",
+            comment: try c.decodeIfPresent(String.self, forKey: .comment) ?? "",
+            explain: try c.decodeIfPresent(String.self, forKey: .explain),
+            sensitive: try c.decodeIfPresent(Bool.self, forKey: .sensitive) ?? false,
+            hidden: try c.decodeIfPresent(Bool.self, forKey: .hidden) ?? false,
+            warn: try c.decodeIfPresent(Bool.self, forKey: .warn) ?? false
+        )
+    }
+
+    /// 只写用户数据，默认值与派生字段不写。
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        if sourceKind != .custom { try c.encode(sourceKind, forKey: .sourceKind) }
+        try c.encode(sourceLabel, forKey: .sourceLabel)
+        try c.encode(title, forKey: .title)
+        try c.encode(cmd, forKey: .cmd)
+        try c.encode(category, forKey: .category)
+        if !keywords.isEmpty { try c.encode(keywords, forKey: .keywords) }
+        if !desc.isEmpty { try c.encode(desc, forKey: .desc) }
+        if !comment.isEmpty { try c.encode(comment, forKey: .comment) }
+        try c.encodeIfPresent(explain, forKey: .explain)
+        if sensitive { try c.encode(true, forKey: .sensitive) }
+        if hidden { try c.encode(true, forKey: .hidden) }
+        if warn { try c.encode(true, forKey: .warn) }
+    }
+}
+
 public struct CommandOverride: Codable, Sendable, Equatable {
     public var title: String?
     public var cmd: String?
