@@ -900,13 +900,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 showExternalNotice("解释生成失败，未收藏。可检查默认模型服务后重试")
                 return
             }
-            favoriteToVault(source: source, explanation: explanation, phonetic: nil, skipCondense: true) { result in
+            favoriteToVault(source: source, explanation: explanation, phonetic: nil, skipCondense: true) { [weak self] result in
                 let message: String
                 switch result {
                 case .saved(let text): message = text
                 case .failed(let error): message = error
                 }
-                DispatchQueue.main.async { [weak self] in self?.showExternalNotice(message) }
+                DispatchQueue.main.async { self?.showExternalNotice(message) }
             }
         }
     }

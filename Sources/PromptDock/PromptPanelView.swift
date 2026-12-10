@@ -236,7 +236,7 @@ struct PromptPanelView: View {
             return "ⓘ 未授予辅助功能权限：按 ↩ 将自动复制内容到剪贴板"
         }
         if model.hostIsTerminal {
-            return "当前宿主 \(model.hostAppName)：↩ 粘贴到命令行（只填不自动执行）· ⌘C 复制 · ⌘E 解释"
+            return "当前宿主 \(model.hostAppName)：↩ 粘贴到命令行（只填不自动执行）· ⌘↩ 复制 · ⌘E 解释"
         }
         return "当前宿主 \(model.hostAppName)：↩ 复制或上屏 · ⇧↩ 送入终端 · ⌘E 解释"
     }
@@ -611,7 +611,7 @@ struct PromptPanelView: View {
         let resolved = model.selectedResolvedCommand ?? cmd.cmd
         let masked = cmd.sensitive && !model.revealSensitiveInPanel
         let displayCmd = masked
-            ? "••••••••••••••••  （默认防窥遮罩 · 按 ↩ 或 ⌘C 直接复制）"
+            ? "••••••••••••••••  （默认防窥遮罩 · 按 ↩ 或 ⌘↩ 直接复制）"
             : (resolved.count > 680 ? String(resolved.prefix(680)) + "…" : resolved)
         let isFav = model.favorites.contains(cmd.id)
         let openableURL = commandWebURL(resolved: resolved, tokens: cmd.quickTokens)
@@ -661,7 +661,7 @@ struct PromptPanelView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if resolved.count > 680 && !masked {
-                    Text("… 共 \(resolved.count) 字符，按 ↩ 或 ⌘C 复制完整内容")
+                    Text("… 共 \(resolved.count) 字符，按 ↩ 或 ⌘↩ 复制完整内容")
                         .font(.system(size: 11))
                         .foregroundStyle(GlassTheme.inkSub)
                 }
@@ -728,7 +728,7 @@ struct PromptPanelView: View {
                                 onActivate(.shiftPaste)
                             }
                         }
-                        GlassActionButton(title: "⧉ 复制 ⌘C") {
+                        GlassActionButton(title: "⧉ 复制 ⌘↩") {
                             onActivate(.copy)
                         }
                         GlassActionButton(title: model.explainCard == nil ? "📖 解释 ⌘E" : "收起解释") {
@@ -866,7 +866,7 @@ struct PromptPanelView: View {
                 GlassActionButton(title: isAction ? "↩ 立即执行动作" : "↩ 粘贴提示词", primary: true) {
                     onActivate(.paste)
                 }
-                GlassActionButton(title: "⧉ 复制 ⌘C") {
+                GlassActionButton(title: "⧉ 复制 ⌘↩") {
                     onActivate(.copy)
                 }
                 if !isAction {
@@ -1590,33 +1590,50 @@ struct PromptPanelView: View {
                 phoneticText
                 speechButton(text: model.output, help: model.isSpeaking ? "停止朗读" : "朗读结果")
             } else if !model.isFormActive {
-                Button {
-                    if model.domain == .prompts {
-                        model.clearFormState()
-                        model.addingPrompt = true
-                    } else {
-                        model.showQuickAddCommand.toggle()
+                // ⊕ 只在提示词页与命令页出现；动作页不提供（关闭命令功能时不能露出「新增命令」）
+                if model.domain == .prompts || (model.domain == .commands && model.commandsEnabled) {
+                    Button {
+                        if model.domain == .prompts {
+                            model.clearFormState()
+                            model.addingPrompt = true
+                        } else {
+                            model.showQuickAddCommand.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "plus.circle")
+                            Text(model.domain == .prompts ? "新增提示词" : "新增命令")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(GlassTheme.emeraldDark)
                     }
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "plus.circle")
-                        Text(model.domain == .prompts ? "新增提示词" : "新增命令")
-                    }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(GlassTheme.emeraldDark)
+                    .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .buttonStyle(.plain)
-                .fixedSize(horizontal: true, vertical: false)
 
+                // 只提示当前页真实可用的键（spec 16.2）：复制是 ⌘↩；⇥ 在关闭命令功能时切分组、开启时切页
                 HStack(spacing: 10) {
-                    GlassKeyHint(key: "↩", label: model.domain == .actions ? "执行" : "上屏")
-                    GlassKeyHint(key: "⌘C", label: "复制")
+                    if model.domain == .actions {
+                        GlassKeyHint(key: "↩", label: "执行")
+                    } else {
+                        GlassKeyHint(key: "↩", label: "粘贴")
+                        GlassKeyHint(key: "⌘↩", label: "复制")
+                    }
                     if model.domain == .commands {
                         GlassKeyHint(key: "⌘E", label: "解释")
-                        GlassKeyHint(key: "⌘K", label: "AI生命令")
+                        if model.aiGenerateEnabled {
+                            GlassKeyHint(key: "⌘K", label: "AI 生成")
+                        }
                     }
-                    GlassKeyHint(key: "⇥", label: "切域")
-                    GlassKeyHint(key: "[]", label: "分类")
+                    if model.commandsEnabled {
+                        GlassKeyHint(key: "⇥", label: "切页")
+                    } else if model.domain == .prompts && model.hasGroups {
+                        GlassKeyHint(key: "⇥", label: "分组")
+                    }
+                    if (model.domain == .prompts && model.hasGroups)
+                        || (model.domain == .commands && model.commandSubcategories.count > 1) {
+                        GlassKeyHint(key: "[]", label: "分类")
+                    }
                     GlassKeyHint(key: "esc", label: "关闭")
                 }
             } else {
