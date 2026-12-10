@@ -228,6 +228,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     func hide() {
         guard panel.isVisible else { return }
+        model.commandKeyHeld = false
         panel.orderOut(nil)
         removeKeyMonitor()
         removeActivationObserver()
@@ -371,14 +372,13 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             onCommand(command)
             return true
         case .select(let index):
-            // 数字直选：仅选择阶段且搜索框为空时生效（正在输入时数字是内容，放行给输入框）。
-            // 输入回退模式下输入框是待处理内容，首字符可能就是数字（如「1+1 等于几」），一律放行
-            guard model.phase == .choosing, model.query.isEmpty, !model.isInputFallbackMode,
+            // ⌘ 数字直选：搜索中也可用（裸数字键是输入内容，不会到这里）。
+            // 选中后与 ↩ 走同一路径，命令带参数时先进参数框（spec 8.1、16.3）
+            guard model.phase == .choosing, !model.isFormActive,
                   !model.isEditingCommandParam, !model.showQuickAddCommand,
                   model.results.indices.contains(index - 1) else { return false }
             model.selection = index - 1
-            onCommand(.paste)
-            return true
+            return handle(.paste)
         case .openSettings:
             // 先关面板再开设置窗口：面板是浮动窗口，留着会盖住设置窗口
             hide()
@@ -469,8 +469,15 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     private func installKeyMonitor() {
         removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
+            if event.type == .flagsChanged {
+                // 按住 ⌘ 时行号显示直选提示；只看 ⌘，其余修饰键组合不提示
+                let flags = event.modifierFlags
+                let held = flags.contains(.command) && flags.isDisjoint(with: [.shift, .option, .control])
+                if self.model.commandKeyHeld != held { self.model.commandKeyHeld = held }
+                return event
+            }
             let composing = (self.panel.firstResponder as? NSTextView)?.hasMarkedText() ?? false
             guard let command = PanelKeyRouter.command(
                 keyCode: event.keyCode,

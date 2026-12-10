@@ -1,6 +1,6 @@
 public enum PanelCommand: Sendable, Equatable {
     case moveUp, moveDown, paste, copy, close, back
-    /// 数字键 1-9 直选列表第 N 条并触发（仅选择阶段且未在搜索时生效）。
+    /// ⌘1–⌘9、⌘0 直选列表第 N 条并触发（与 ↩ 走同一路径）。
     case select(Int)
     /// ⌃, / ⌘, 打开设置窗口。
     case openSettings
@@ -41,8 +41,9 @@ public enum PanelKeyRouter {
             if keyCode == 33 { return .cycleCategory(-1) }     // [
             if keyCode == 30 { return .cycleCategory(1) }      // ]
         }
-        if !commandKey, let digit = Self.digitKeyCodes.firstIndex(of: keyCode) {
-            return .select(digit + 1)   // 数字直选（10 = 0 键）；是否生效由面板按场景判断（搜索中放行给输入框）
+        if commandKey, !controlKey, let digit = Self.digitKeyCodes.firstIndex(of: keyCode) {
+            // ⌘1–⌘9、⌘0 直选（0 = 第 10 条）；裸数字键是输入内容，放行给输入框（spec 8.1，2026-12-10）
+            return .select(digit + 1)
         }
         switch keyCode {
         case 126: return .moveUp

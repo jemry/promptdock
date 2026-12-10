@@ -20,14 +20,17 @@ import Testing
         #expect(PanelKeyRouter.command(keyCode: 124, commandKey: false, hasMarkedText: false) == nil)
     }
 
-    @Test func digitKeysMapToSelect() {
-        // 苹果键盘数字键物理布局乱序：1=18、5=23、9=25
-        #expect(PanelKeyRouter.command(keyCode: 18, commandKey: false, hasMarkedText: false) == .select(1))
-        #expect(PanelKeyRouter.command(keyCode: 23, commandKey: false, hasMarkedText: false) == .select(5))
-        #expect(PanelKeyRouter.command(keyCode: 25, commandKey: false, hasMarkedText: false) == .select(9))
-        // 0 映射第 10 条；带修饰键不映射
-        #expect(PanelKeyRouter.command(keyCode: 29, commandKey: false, hasMarkedText: false) == .select(10))
-        #expect(PanelKeyRouter.command(keyCode: 18, commandKey: true, hasMarkedText: false) == nil)
+    @Test func commandDigitKeysMapToSelect() {
+        // ⌘1–⌘9、⌘0 直选（2026-12-10 改，原为裸数字键）；苹果键盘数字键物理布局乱序：1=18、5=23、9=25
+        #expect(PanelKeyRouter.command(keyCode: 18, commandKey: true, hasMarkedText: false) == .select(1))
+        #expect(PanelKeyRouter.command(keyCode: 23, commandKey: true, hasMarkedText: false) == .select(5))
+        #expect(PanelKeyRouter.command(keyCode: 25, commandKey: true, hasMarkedText: false) == .select(9))
+        // ⌘0 映射第 10 条
+        #expect(PanelKeyRouter.command(keyCode: 29, commandKey: true, hasMarkedText: false) == .select(10))
+        // 裸数字键是输入内容（例如搜索 8080），一律放行给输入框；带 ⌃ 也不映射
+        #expect(PanelKeyRouter.command(keyCode: 18, commandKey: false, hasMarkedText: false) == nil)
+        #expect(PanelKeyRouter.command(keyCode: 29, commandKey: false, hasMarkedText: false) == nil)
+        #expect(PanelKeyRouter.command(keyCode: 18, commandKey: true, controlKey: true, hasMarkedText: false) == nil)
     }
 
     @Test func commaWithControlOrCommandOpensSettings() {

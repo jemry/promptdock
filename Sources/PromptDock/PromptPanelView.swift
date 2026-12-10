@@ -180,7 +180,7 @@ struct PromptPanelView: View {
         switch model.domain {
         case .commands:
             return model.aiGenerateEnabled
-                ? "搜索终端命令、服务器 IP、口语词、拼音首字母，或描述需求后按 ⌘K 让 AI 生成…"
+                ? "搜索命令、服务器 IP、拼音首字母，或描述需求后按 ⌘K 生成…"
                 : "搜索终端命令、服务器 IP、口语词、拼音首字母…"
         case .actions:
             return model.isInputFallbackMode
@@ -461,7 +461,8 @@ struct PromptPanelView: View {
                             item.prompt,
                             selected: item.id == selectedID,
                             hovered: model.hoveredID == item.id,
-                            rowIndex: model.rowIndexByID[item.id]
+                            rowIndex: model.rowIndexByID[item.id],
+                            commandHeld: model.commandKeyHeld && model.phase == .choosing
                         )
                         .id(item.id)
                     }
@@ -564,7 +565,7 @@ struct PromptPanelView: View {
         return prompt.category ?? prompt.group ?? "提示词"
     }
 
-    private func rowEntry(_ prompt: Prompt, selected: Bool, hovered: Bool, rowIndex: Int?) -> some View {
+    private func rowEntry(_ prompt: Prompt, selected: Bool, hovered: Bool, rowIndex: Int?, commandHeld: Bool = false) -> some View {
         let isCmd = model.commandsByID[prompt.id] != nil
         let isFav = model.favorites.contains(prompt.id)
         return Button {
@@ -577,7 +578,8 @@ struct PromptPanelView: View {
                 subtitle: rowSubtitle(for: prompt),
                 isFavorite: isFav,
                 selected: selected,
-                hovered: hovered
+                hovered: hovered,
+                commandHeld: commandHeld
             )
             .equatable()
         }
@@ -1732,6 +1734,7 @@ struct PromptPanelView: View {
                         || (model.domain == .commands && model.commandSubcategories.count > 1) {
                         GlassKeyHint(key: "[]", label: "分类")
                     }
+                    GlassKeyHint(key: "⌘1-9", label: "直选")
                     GlassKeyHint(key: "esc", label: "关闭")
                 }
             } else {
