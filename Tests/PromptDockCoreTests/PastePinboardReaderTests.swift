@@ -1,5 +1,6 @@
 import Foundation
 import SQLite3
+import Compression
 import Testing
 @testable import PromptDockCore
 
@@ -48,6 +49,43 @@ import Testing
         return Set((e?.allObjects as? [String]) ?? [])
     }
 
+    // MARK: 当前 Paste 的存储格式（2026-12-10 本机实测：字段开头多 1 字节 0x01）
+
+    /// 按 Paste 的方式编码剪贴板数据：0x01 + raw deflate(JSON)。
+    private func pasteboardBlob(_ object: Any) throws -> Data {
+        let json = try JSONSerialization.data(withJSONObject: object)
+        let cap = json.count + 1024
+        var dst = Data(count: cap)
+        let n = dst.withUnsafeMutableBytes { d in json.withUnsafeBytes { s in
+            compression_encode_buffer(d.bindMemory(to: UInt8.self).baseAddress!, cap,
+                                      s.bindMemory(to: UInt8.self).baseAddress!, json.count, nil, COMPRESSION_ZLIB) } }
+        return Data([0x01]) + dst.prefix(n)
+    }
+
+    @Test func decodesDataByTypePasteboardWithBase64Text() throws {
+        let text = "ssh deploy@10.0.0.8 -p 2222"
+        let blob = try pasteboardBlob([[
+            "types": ["public.html", "public.utf8-plain-text"],
+            "dataByType": [
+                "public.html": Data("<b>x</b>".utf8).base64EncodedString(),
+                "public.utf8-plain-text": Data(text.utf8).base64EncodedString(),
+            ],
+        ]])
+        #expect(PastePinboardReader.extractLosslessText(preview: nil, pasteboard: blob) == text)
+    }
+
+    @Test func decodesLegacyTypeDataPasteboard() throws {
+        let blob = try pasteboardBlob([["type": "public.utf8-plain-text", "data": Data("ls -la".utf8).base64EncodedString()]])
+        #expect(PastePinboardReader.extractLosslessText(preview: nil, pasteboard: blob) == "ls -la")
+    }
+
+    @Test func previewWithLeadingVersionByteFallsBackToText() throws {
+        let json = try JSONSerialization.data(withJSONObject: ["type": "text", "text": "git status", "textLength": 10])
+        #expect(PastePinboardReader.extractLosslessText(preview: Data([0x01]) + json, pasteboard: nil) == "git status")
+        let arr = try JSONSerialization.data(withJSONObject: ["type": "text", "text": ["git ", "log"]])
+        #expect(PastePinboardReader.extractLosslessText(preview: Data([0x01]) + arr, pasteboard: nil) == "git log")
+    }
+
     @Test func readsPinboardsInMemoryWithoutWritingAnyFile() throws {
         let dir = try tempDir()
         let db = try makePasteDB(in: dir, rows: [(100, "常用命令", "看日志", "tail -f /var/log/system.log")])
@@ -88,6 +126,17 @@ import Testing
         #expect(read.items.isEmpty)
         #expect(read.status?.schemaMismatch == true)
         #expect(read.status?.error?.contains("Paste 库格式已变更") == true)
+    }
+
+    @Test func unreadableDatabaseReportsPermissionDenied() throws {
+        let dir = try tempDir()
+        let db = try makePasteDB(in: dir, rows: [(100, "常用命令", "看日志", "ls")])
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: db.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: db.path) }
+        let read = PastePinboardReader.read(pasteDB: db)
+        #expect(read.items.isEmpty)
+        #expect(read.status?.permissionDenied == true)
+        #expect(read.status?.schemaMismatch == false)
     }
 
     @Test func missingDatabaseReportsError() throws {

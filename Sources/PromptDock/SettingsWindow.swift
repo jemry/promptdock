@@ -808,7 +808,7 @@ private struct GeneralTab: View {
                     cardDivider
                     cardRow(
                         title: "读取 Paste 收藏看板",
-                        subtitle: "需要读取 Paste.app 的数据库，可能触发系统授权"
+                        subtitle: "只读、只在内存中；需要在系统设置中给 PromptDock 完全磁盘访问权限"
                     ) {
                         Toggle("开启", isOn: $model.general.scanPastePinboards)
                             .toggleStyle(.checkbox).font(.system(size: 12))
@@ -1410,11 +1410,26 @@ private struct CommandsTab: View {
                 HStack(spacing: 8) {
                     Image(systemName: status.schemaMismatch ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(status.schemaMismatch ? .red : .orange)
-                    Text(err)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(status.schemaMismatch ? .red : GlassTheme.ink)
-                        .lineLimit(2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(err)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(status.schemaMismatch ? .red : GlassTheme.ink)
+                            .lineLimit(2)
+                        if status.permissionDenied {
+                            // macOS 关掉授权框后不会再弹，tccutil reset 也不会重新弹（2026-12-10 实测），只能手动加
+                            Text("完全磁盘访问权限的范围比 Paste 大，可以不开；加入后点「立即重扫」，仍失败请重启 PromptDock")
+                                .font(.system(size: 11))
+                                .foregroundStyle(GlassTheme.inkSub)
+                        }
+                    }
                     Spacer()
+                    if status.permissionDenied {
+                        GlassActionButton(title: "打开系统设置授权") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AllFiles") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)

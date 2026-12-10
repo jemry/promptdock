@@ -7,14 +7,20 @@ public struct PasteSyncStatus: Sendable, Equatable {
     public var ok: Bool
     public var count: Int
     public var schemaMismatch: Bool
+    /// 系统拒绝读取（macOS 保护其他 App 的容器数据）：需要用户在系统设置中授予完全磁盘访问权限。
+    public var permissionDenied: Bool
     public var error: String?
 
-    public init(ok: Bool, count: Int, schemaMismatch: Bool = false, error: String? = nil) {
+    public init(ok: Bool, count: Int, schemaMismatch: Bool = false, permissionDenied: Bool = false, error: String? = nil) {
         self.ok = ok
         self.count = count
         self.schemaMismatch = schemaMismatch
+        self.permissionDenied = permissionDenied
         self.error = error
     }
+
+    /// 读取 Paste 数据需要的权限说明（设置页与日志共用）。
+    public static let permissionHint = "没有读取 Paste 数据的权限：需要在 系统设置 → 隐私与安全性 → 完全磁盘访问权限 中加入 PromptDock"
 }
 
 public enum PastePinboardReader {
@@ -31,13 +37,27 @@ public enum PastePinboardReader {
         guard FileManager.default.fileExists(atPath: pasteDB.path) else {
             return CommandPinboardRead(items: [], status: PasteSyncStatus(ok: false, count: 0, error: "未找到 Paste 数据库文件"))
         }
+        // 先用只读方式试开文件：系统拒绝时（EPERM / EACCES）单独报权限问题，不和格式变更混在一起
+        let fd = open(pasteDB.path, O_RDONLY)
+        if fd < 0 {
+            let code = errno
+            if code == EPERM || code == EACCES {
+                return CommandPinboardRead(items: [], status: PasteSyncStatus(
+                    ok: false, count: 0, permissionDenied: true, error: PasteSyncStatus.permissionHint))
+            }
+            return CommandPinboardRead(items: [], status: PasteSyncStatus(
+                ok: false, count: 0, error: "无法打开 Paste 数据库（错误码 \(code)）"))
+        }
+        close(fd)
+
         var db: OpaquePointer?
         let uri = pasteDB.absoluteString + "?mode=ro"
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_URI | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let db else {
+            let code = db.map { sqlite3_extended_errcode($0) } ?? SQLITE_NOMEM
             if let db { sqlite3_close(db) }
             return CommandPinboardRead(items: [], status: PasteSyncStatus(
-                ok: false, count: 0, error: "无法读取 Paste 数据库（可能需要在系统设置中授权）"))
+                ok: false, count: 0, error: "无法打开 Paste 数据库（SQLite 错误码 \(code)）"))
         }
         defer { sqlite3_close(db) }
 
@@ -150,36 +170,26 @@ public enum PastePinboardReader {
         return Data(bytes: bytes, count: len)
     }
 
-    private static func extractLosslessText(preview: Data?, pasteboard: Data?) -> String {
-        if let pb = pasteboard, pb.count > 1 {
-            let sub = pb.dropFirst(1)
-            let dstSize = max(sub.count * 24, 131_072)
-            var dst = Data(count: dstSize)
-            let decodedCount = dst.withUnsafeMutableBytes { dstPtr -> Int in
-                sub.withUnsafeBytes { srcPtr -> Int in
-                    guard let dBase = dstPtr.bindMemory(to: UInt8.self).baseAddress,
-                          let sBase = srcPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
-                    return compression_decode_buffer(dBase, dstSize, sBase, sub.count, nil, COMPRESSION_ZLIB)
-                }
-            }
-            if decodedCount > 0 {
-                let rawJSON = dst.prefix(decodedCount)
-                if let arr = try? JSONSerialization.jsonObject(with: rawJSON) as? [[String: Any]] {
-                    for uti in ["public.utf8-plain-text", "public.url", "public.plain-text"] {
-                        for entry in arr {
-                            if (entry["type"] as? String) == uti, let d = entry["data"] as? String {
-                                if let b64 = Data(base64Encoded: d), let utf8 = String(data: b64, encoding: .utf8) {
-                                    return utf8
-                                }
-                                return d
-                            }
-                        }
+    /// 文本类型的优先顺序：纯文本优先，其次链接。
+    private static let textUTIs = ["public.utf8-plain-text", "public.url", "public.plain-text"]
+
+    /// 取条目的完整文本：先解剪贴板数据，失败再用预览。
+    /// Paste 的两个字段开头都有 1 字节版本号（实测为 0x01）；剪贴板数据是 raw deflate 压缩的 JSON，
+    /// 当前格式为 `[{types, dataByType: {UTI: base64}}]`，旧格式为 `[{type, data}]`，两种都兼容。
+    static func extractLosslessText(preview: Data?, pasteboard: Data?) -> String {
+        if let pb = pasteboard, pb.count > 1, let entries = inflateJSON(pb.dropFirst(1)) as? [[String: Any]] {
+            for uti in textUTIs {
+                for entry in entries {
+                    if let byType = entry["dataByType"] as? [String: Any], let value = byType[uti] as? String {
+                        return decodeTextValue(value)
+                    }
+                    if (entry["type"] as? String) == uti, let value = entry["data"] as? String {
+                        return decodeTextValue(value)
                     }
                 }
             }
         }
-        if let prev = preview,
-           let obj = try? JSONSerialization.jsonObject(with: prev) as? [String: Any] {
+        if let prev = preview, let obj = previewObject(prev) {
             if let str = obj["text"] as? String { return str }
             if let url = obj["url"] as? String { return url }
             if let arr = obj["text"] as? [Any] {
@@ -187,5 +197,31 @@ public enum PastePinboardReader {
             }
         }
         return ""
+    }
+
+    private static func decodeTextValue(_ value: String) -> String {
+        if let data = Data(base64Encoded: value), let text = String(data: data, encoding: .utf8) { return text }
+        return value
+    }
+
+    private static func previewObject(_ data: Data) -> [String: Any]? {
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] { return obj }
+        guard data.first == 0x01 else { return nil }
+        return try? JSONSerialization.jsonObject(with: data.dropFirst(1)) as? [String: Any]
+    }
+
+    private static func inflateJSON(_ compressed: Data) -> Any? {
+        guard !compressed.isEmpty else { return nil }
+        let dstSize = max(compressed.count * 24, 131_072)
+        var dst = Data(count: dstSize)
+        let decodedCount = dst.withUnsafeMutableBytes { dstPtr -> Int in
+            compressed.withUnsafeBytes { srcPtr -> Int in
+                guard let dBase = dstPtr.bindMemory(to: UInt8.self).baseAddress,
+                      let sBase = srcPtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_decode_buffer(dBase, dstSize, sBase, compressed.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard decodedCount > 0 else { return nil }
+        return try? JSONSerialization.jsonObject(with: dst.prefix(decodedCount))
     }
 }
