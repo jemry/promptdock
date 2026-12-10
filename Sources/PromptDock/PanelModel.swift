@@ -13,7 +13,6 @@ enum PaletteDomain: String, CaseIterable, Equatable {
     case commands
     case actions
     case prompts
-    case ai
 }
 
 enum ActionPhase: Equatable {
@@ -58,7 +57,10 @@ final class PanelModel {
     private(set) var commandItems: [CommandItem] = []
     private(set) var commandsByID: [String: CommandItem] = [:]
     private(set) var sensitiveCommandIDs: Set<String> = []
+    /// ⌘K 生成的候选：留在命令页、显示在列表顶部；修改搜索词或按 Esc 清除（spec 16.3）。
     private(set) var aiCandidates: [CommandItem] = []
+    /// 本次面板会话中已手动「存入命令库」的候选，按钮显示为已存入。
+    var savedAICandidateIDs: Set<String> = []
     var isGeneratingAI = false
     var explainCard: String?
     var isExplaining = false
@@ -92,29 +94,38 @@ final class PanelModel {
 
     func setCommandItems(_ items: [CommandItem]) {
         commandItems = items
-        commandsByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        // 目录重新装配（例如候选刚存入命令库）时保留当前候选
+        rebuildCommandIndex()
         sensitiveCommandIDs = Set(items.filter(\.sensitive).map(\.id))
-        aiCandidates = []
         rebuildCommandSubcategories()
         if phase == .choosing { recompute() }
     }
 
     func showAICandidates(_ items: [CommandItem]) {
         aiCandidates = items
-        domain = .ai
-        var map = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
-        for item in items { map[item.id] = item }
-        commandsByID = map
+        rebuildCommandIndex()
         isGeneratingAI = false
+        isThinking = false
         explainCard = nil
         recompute()
     }
 
-    func clearAICandidates() {
-        guard !aiCandidates.isEmpty else { return }
+    /// 清除候选；返回是否真的清除了（Esc 先清候选，再按一次才关面板）。
+    @discardableResult
+    func clearAICandidates() -> Bool {
+        guard !aiCandidates.isEmpty else { return false }
         aiCandidates = []
-        commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+        rebuildCommandIndex()
         recompute()
+        return true
+    }
+
+    var aiCandidateIDs: Set<String> { Set(aiCandidates.map(\.id)) }
+
+    private func rebuildCommandIndex() {
+        var map = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+        for item in aiCandidates { map[item.id] = item }
+        commandsByID = map
     }
 
     var snippetPromptCount: Int {
@@ -134,7 +145,7 @@ final class PanelModel {
         switch target {
         case .actions:
             if case .prompts = mode { mode = .actions(selection: "") }
-        case .commands, .prompts, .ai:
+        case .commands, .prompts:
             if case .actions = mode { mode = .prompts }
         }
         recompute()
@@ -150,9 +161,9 @@ final class PanelModel {
     var query = "" {
         didSet {
             guard !suppressQueryDidSet, query != oldValue else { return }
-            if !aiCandidates.isEmpty && domain != .ai {
+            if !aiCandidates.isEmpty {
                 aiCandidates = []
-                commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
+                rebuildCommandIndex()
             }
             recompute()
         }
@@ -424,6 +435,7 @@ final class PanelModel {
         self.commandsByID = Dictionary(uniqueKeysWithValues: commandItems.map { ($0.id, $0) })
         self.sensitiveCommandIDs = Set(commandItems.filter(\.sensitive).map(\.id))
         self.aiCandidates = []
+        self.savedAICandidateIDs = []
         self.allPrompts = prompts
         self.frecency = frecency
         self.notice = notice
@@ -621,16 +633,6 @@ final class PanelModel {
         fallbackActive = false
 
         switch domain {
-        case .ai:
-            results = aiCandidates.enumerated().map { index, item in
-                RankedPrompt(prompt: item.toVirtualPrompt(), score: Double(aiCandidates.count - index),
-                             matchScore: 1, frecency: 0)
-            }
-            refreshRowIndices()
-            selection = 0
-            syncSelectedCommandState()
-            requestScroll(to: "__LIST_TOP__")
-
         case .actions:
             let visible = allPrompts.filter { $0.type == .action }
             if isInputFallbackMode {
@@ -673,7 +675,12 @@ final class PanelModel {
                 }
                 fallbackActive = !ranked.isEmpty
             }
-            results = ranked
+            // ⌘K 候选排在本地命中的前面
+            let candidates = aiCandidates.enumerated().map { index, item in
+                RankedPrompt(prompt: item.toVirtualPrompt(), score: Double(aiCandidates.count - index),
+                             matchScore: 1, frecency: 0)
+            }
+            results = candidates + ranked
             refreshRowIndices()
             selection = 0
             syncSelectedCommandState()

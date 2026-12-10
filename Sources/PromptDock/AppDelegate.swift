@@ -74,6 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                       pageURL: capture.pageURL, title: capture.title)
         }
         panel.onArchiveToNote = { [weak self] in self?.archiveResultToNote() }
+        panel.onSaveAICandidate = { [weak self] cmd in self?.saveAICandidate(cmd) }
         panel.onQuickAddCommand = { [weak self] title, cmd, kw in
             guard let self else { return "保存失败" }
             return self.quickAddCommandFromPanel(title: title, cmd: cmd, keywordsRaw: kw)
@@ -1038,8 +1039,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘C 仅复制。
-    /// AI 候选（`ai:` 前缀）在实际使用时自动沉淀进 commands.yaml（按命令去重 / 口语问法并入搜索词）。
+    /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘↩ 仅复制。
+    /// AI 候选使用后不自动入库，只能在右栏手动「存入命令库」（spec 16.3、D6）。
     private func commitCommand(_ cmd: CommandItem, sendToTerminal: Bool?) {
         let model = panel.model
         let resolved = model.selectedResolvedCommand ?? cmd.cmd
@@ -1070,10 +1071,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             PasteService.copy(resolved)
             Log.info("命令复制：\(cmd.id)")
             recordUsage(commandID: cmd.id, kind: .copy)
-        }
-
-        if cmd.sourceKind == .aiCandidate {
-            archiveAICommand(candidate: cmd, naturalQuery: model.query)
         }
     }
 
@@ -1185,21 +1182,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// AI 候选被实际使用后的自动沉淀：按命令文本在全量目录（含 zshrc/脚本/看板）去重；已有同款命令则把本次自然语言问法并入其搜索词。
-    private func archiveAICommand(candidate: CommandItem, naturalQuery: String) {
+    /// 候选行「存入命令库」：按命令文本在全量目录（含 zshrc/脚本/看板）去重；已有同款命令则把本次问法并入其搜索词。
+    /// 带危险标记的候选不提供入库（spec 16.3）。
+    private func saveAICandidate(_ candidate: CommandItem) {
+        let model = panel.model
+        guard candidate.sourceKind == .aiCandidate, !candidate.warn,
+              !model.savedAICandidateIDs.contains(candidate.id) else { return }
         let catalog = fullCommandCatalog
+        let naturalQuery = model.query
         var outcome: (archivedID: String, deduped: Bool)?
         do {
             try CommandStoreFile.update(Paths.commandsFile) { store in
                 outcome = CommandStore.archiveUsedAICommand(
                     candidate: candidate, naturalQuery: naturalQuery, existingCatalog: catalog, store: &store)
             }
+            model.savedAICandidateIDs.insert(candidate.id)
             reloadCommandCatalog()
             if let outcome {
-                Log.info("AI 命令沉淀：\(outcome.archivedID)（\(outcome.deduped ? "并入已有命令搜索词" : "新入库")）")
+                model.notice = outcome.deduped ? "命令库已有同款命令，已把这次的问法加进它的搜索词" : "已存入命令库"
+                Log.info("AI 候选入库：\(outcome.archivedID)（\(outcome.deduped ? "并入已有命令搜索词" : "新入库")）")
             }
         } catch {
-            Log.error("AI 命令沉淀写盘被拒绝：\(error)")
+            model.notice = "存入命令库失败：\(error.localizedDescription)"
+            Log.error("AI 候选入库被拒绝：\(error)")
         }
     }
 
@@ -1218,14 +1223,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case .explainCommand:
                 toggleExplainCommand(cmd)
             case .askAICommand:
-                askAIForCommand()
+                if commandSettings.aiGenerateActive { askAIForCommand() }
             default:
                 break
             }
             return
         }
         // ⌘K 只在命令页生效（控制器已按开关和所在页放行，spec 16.3）
-        if command == .askAICommand, commandSettings.aiGenerateActive, model.domain == .commands || model.domain == .ai,
+        if command == .askAICommand, commandSettings.aiGenerateActive, model.domain == .commands,
            model.phase == .choosing, !model.isFormActive {
             askAIForCommand()
             return

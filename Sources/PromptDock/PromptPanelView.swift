@@ -28,6 +28,7 @@ struct PromptPanelView: View {
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
     var onArchiveToNote: () -> Void = {}
+    var onSaveAICandidate: (CommandItem) -> Void = { _ in }
     var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
     var onToggleScheduleKind: () -> Void = {}
     var onConfirmSchedule: () -> Void = {}
@@ -120,9 +121,9 @@ struct PromptPanelView: View {
 
     private var topSearchRow: some View {
         HStack(spacing: 11) {
-            Image(systemName: model.domain == .ai ? "sparkles" : "magnifyingglass")
+            Image(systemName: model.isGeneratingAI ? "sparkles" : "magnifyingglass")
                 .font(.system(size: 19, weight: .medium))
-                .foregroundStyle(model.domain == .ai ? GlassTheme.emerald : Color.black.opacity(0.42))
+                .foregroundStyle(model.isGeneratingAI ? GlassTheme.emerald : Color.black.opacity(0.42))
 
             TextField(placeholderText, text: $model.query)
                 .textFieldStyle(.plain)
@@ -160,15 +161,15 @@ struct PromptPanelView: View {
     private var placeholderText: String {
         switch model.domain {
         case .commands:
-            return "搜索终端命令、服务器 IP、口语词、拼音首字母，或按 ⌘K 问 AI…"
+            return model.aiGenerateEnabled
+                ? "搜索终端命令、服务器 IP、口语词、拼音首字母，或描述需求后按 ⌘K 让 AI 生成…"
+                : "搜索终端命令、服务器 IP、口语词、拼音首字母…"
         case .actions:
             return model.isInputFallbackMode
                 ? "直接输入要翻译 / 解释 / 总结 / 记日程的内容，按 ↩ 执行…"
                 : "筛选要对选中文本执行的动作（解释 / 翻译 / 总结 / 收藏）…"
         case .prompts:
             return "搜索提示词标题、关键词或拼音首字母…"
-        case .ai:
-            return "输入你想做的事（回车让大模型生成命令，用后自动沉淀入库）…"
         }
     }
 
@@ -426,7 +427,18 @@ struct PromptPanelView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
                     Color.clear.frame(height: 0).id("__LIST_TOP__")
-                    ForEach(model.results) { item in
+                    if model.isGeneratingAI && !model.results.isEmpty {
+                        listSectionHeader("✨ 正在生成候选命令…")
+                    }
+                    let candidateIDs = model.aiCandidateIDs
+                    ForEach(Array(model.results.enumerated()), id: \.element.id) { index, item in
+                        // ⌘K 候选在顶部单独成组，下方是本地命中（spec 16.3）
+                        if !candidateIDs.isEmpty, index == 0 {
+                            listSectionHeader("✨ AI 生成 · 修改搜索词或按 Esc 清除")
+                        }
+                        if !candidateIDs.isEmpty, index == candidateIDs.count {
+                            listSectionHeader("本地命令")
+                        }
                         rowEntry(
                             item.prompt,
                             selected: item.id == selectedID,
@@ -455,26 +467,35 @@ struct PromptPanelView: View {
         }
     }
 
+    private func listSectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(GlassTheme.emeraldDark)
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     @ViewBuilder
     private var emptyListGuide: some View {
         VStack(spacing: 10) {
-            if model.domain == .ai {
+            if model.isGeneratingAI {
                 Image(systemName: "sparkles")
                     .font(.system(size: 24))
                     .foregroundStyle(GlassTheme.emerald)
-                Text(model.isGeneratingAI ? "正在为你生成候选终端命令…" : "在顶部输入自然语言需求并按 ↩")
+                Text("正在生成候选命令…")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(GlassTheme.inkSub)
-                Text("例如：「查 8902 端口被谁占用」「压缩日志目录排除 .git」")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(Color.black.opacity(0.40))
-                    .multilineTextAlignment(.center)
             } else if !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.domain == .commands {
                 Text("未找到匹配的本地命令")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(GlassTheme.inkSub)
-                GlassActionButton(title: "✨ 按 ↩ 或点此让 AI 生成命令", primary: true) {
-                    onActivate(.askAICommand)
+                // 无结果时按 ↩ 不外发，只有 ⌘K 或点击这里才会请求模型（spec 16.3、16.6）
+                if model.aiGenerateEnabled {
+                    GlassActionButton(title: "✨ 按 ⌘K 让 AI 生成命令", primary: true) {
+                        onActivate(.askAICommand)
+                    }
                 }
             } else {
                 Text("暂无匹配条目")
@@ -505,7 +526,8 @@ struct PromptPanelView: View {
                 return "🔒 敏感凭据 · \(cmd.sourceLabel)"
             }
             let oneLine = cmd.cmd.replacingOccurrences(of: "\n", with: " ; ")
-            return oneLine.count > 52 ? String(oneLine.prefix(52)) + "…" : oneLine
+            let text = oneLine.count > 52 ? String(oneLine.prefix(52)) + "…" : oneLine
+            return cmd.sourceKind == .aiCandidate ? "✨ " + text : text
         }
         if !prompt.keywords.isEmpty {
             return prompt.keywords.joined(separator: " · ")
@@ -742,8 +764,19 @@ struct PromptPanelView: View {
                         }
                     }
 
-                    GlassActionButton(title: isFav ? "★ 已收藏" : "☆ 收藏") {
-                        onToggleFavorite(cmd.id)
+                    if cmd.sourceKind == .aiCandidate {
+                        // 候选不自动入库；带危险标记的不提供入库（spec 16.3）
+                        if !cmd.warn {
+                            let saved = model.savedAICandidateIDs.contains(cmd.id)
+                            GlassActionButton(title: saved ? "✓ 已存入命令库" : "📥 存入命令库") {
+                                onSaveAICandidate(cmd)
+                            }
+                            .disabled(saved)
+                        }
+                    } else {
+                        GlassActionButton(title: isFav ? "★ 已收藏" : "☆ 收藏") {
+                            onToggleFavorite(cmd.id)
+                        }
                     }
                 }
             }

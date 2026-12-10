@@ -1659,7 +1659,7 @@ private struct CommandDetailPane: View {
                     }
                 }
 
-                cmdField("口语化搜索同义词（空格分隔，支持全拼/首字母检索；AI 生命令复用后自动追加）") {
+                cmdField("口语化搜索同义词（空格分隔，支持全拼/首字母检索；AI 候选存入命令库时会追加当时的问法）") {
                     TextField("如：端口 占用 lsof", text: $model.cmdKeywords)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5))

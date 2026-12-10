@@ -62,6 +62,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
     /// 📑 存入笔记（结果页 footer），由 AppDelegate 按 clipArchive 配置写盘。
     var onArchiveToNote: () -> Void = {}
+    var onSaveAICandidate: (CommandItem) -> Void = { _ in }
     var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
     /// 终端命令开关（spec 16.1），由 AppDelegate 在配置加载后设置，每次 show 时传给模型。
     var commandsEnabled = false
@@ -146,6 +147,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             },
             onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) },
             onArchiveToNote: { [weak self] in self?.onArchiveToNote() },
+            onSaveAICandidate: { [weak self] cmd in self?.onSaveAICandidate(cmd) },
             onQuickAddCommand: { [weak self] t, c, kw in self?.onQuickAddCommand(t, c, kw) },
             onToggleScheduleKind: { [weak self] in self?.onToggleScheduleKind() },
             onConfirmSchedule: { [weak self] in self?.onCommand(.paste) },
@@ -318,6 +320,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             if model.phase == .choosing { model.move(1) }
             return true
         case .close:
+            // 有 ⌘K 候选时 Esc 先清除候选，再按一次才关闭面板（spec 16.3）
+            if model.phase == .choosing, model.clearAICandidates() { return true }
             hide()
             return true
         case .paste, .copy:
@@ -336,7 +340,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             return true
         case .askAICommand:
             // ⌘K 仅命令页且开启了 AI 生成时生效（spec 16.3）
-            guard model.aiGenerateEnabled, model.domain == .commands || model.domain == .ai,
+            guard model.aiGenerateEnabled, model.domain == .commands,
                   model.phase == .choosing else { return false }
             onCommand(command)
             return true
