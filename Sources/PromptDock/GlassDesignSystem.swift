@@ -7,18 +7,31 @@ import PromptDockCore
 enum GlassTheme {
     /// 主题色：低饱和深松绿 #3F7D5B（与 main 一致，克制、不荧光，适配毛玻璃背景）
     static let emerald = Color(red: 63 / 255, green: 125 / 255, blue: 91 / 255)
-    /// 深松绿文字态 #2F5E44
-    static let emeraldDark = Color(red: 47 / 255, green: 94 / 255, blue: 68 / 255)
+    /// 深松绿文字态 #2F5E44；深色外观下改用浅松绿 #8CC7A4，保证文字对比度
+    static let emeraldDark = adaptive(light: NSColor(srgbRed: 47 / 255, green: 94 / 255, blue: 68 / 255, alpha: 1),
+                                      dark: NSColor(srgbRed: 140 / 255, green: 199 / 255, blue: 164 / 255, alpha: 1))
+    /// 按外观取色：面板窗口固定浅色外观，只取浅色值；设置窗口跟随系统（spec 9.x、方案 7.3）。
+    static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        })
+    }
     /// 主墨色标题 #1d1d1f
-    static let ink = Color(red: 0.114, green: 0.114, blue: 0.122)
+    static let ink = adaptive(light: NSColor(srgbRed: 0.114, green: 0.114, blue: 0.122, alpha: 1),
+                              dark: NSColor(white: 0.93, alpha: 1))
     /// 次要说明墨色 rgba(60, 60, 67, 0.62)
-    static let inkSub = Color(red: 0.235, green: 0.235, blue: 0.263).opacity(0.62)
+    static let inkSub = adaptive(light: NSColor(srgbRed: 0.235, green: 0.235, blue: 0.263, alpha: 0.62),
+                                 dark: NSColor(srgbRed: 0.922, green: 0.922, blue: 0.961, alpha: 0.6))
     /// 细分割线 rgba(0, 0, 0, 0.08)
-    static let divider = Color.black.opacity(0.08)
+    static let divider = adaptive(light: NSColor(white: 0, alpha: 0.08), dark: NSColor(white: 1, alpha: 0.12))
     /// 管理后台浅灰画布底 #f5f6f8
-    static let canvas = Color(red: 0.961, green: 0.965, blue: 0.973)
+    static let canvas = adaptive(light: NSColor(srgbRed: 0.961, green: 0.965, blue: 0.973, alpha: 1),
+                                 dark: NSColor(white: 0.12, alpha: 1))
     /// 管理后台左侧列表冷灰底 #eef0f4
-    static let sidebarBg = Color(red: 0.933, green: 0.941, blue: 0.957)
+    static let sidebarBg = adaptive(light: NSColor(srgbRed: 0.933, green: 0.941, blue: 0.957, alpha: 1),
+                                    dark: NSColor(white: 0.155, alpha: 1))
+    /// 卡片 / 输入区底色：浅色为白
+    static let cardBg = adaptive(light: .white, dark: NSColor(white: 0.19, alpha: 1))
 
     static let nsEmerald = NSColor(srgbRed: 63 / 255, green: 125 / 255, blue: 91 / 255, alpha: 1)
 
@@ -82,7 +95,7 @@ struct FastGlassRowView: View, Equatable {
                     if let index {
                         Text("\(index)")
                             .font(.system(size: 12, weight: selected ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(selected ? GlassTheme.emeraldDark : Color.black.opacity(0.42))
+                            .foregroundStyle(selected ? GlassTheme.emeraldDark : Color.primary.opacity(0.42))
                             .frame(minWidth: 16, alignment: .leading)
                     }
                     Circle()
@@ -129,7 +142,7 @@ struct FastGlassRowView: View, Equatable {
                     }
             } else if hovered {
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(Color.black.opacity(0.045))
+                    .fill(Color.primary.opacity(0.045))
             }
         }
     }
@@ -150,12 +163,12 @@ struct GlassActionButton: View {
 
     private var bgColor: Color {
         if danger { return Color.red.opacity(0.09) }
-        return primary ? GlassTheme.emerald.opacity(0.15) : Color.white.opacity(0.76)
+        return primary ? GlassTheme.emerald.opacity(0.15) : GlassTheme.cardBg.opacity(0.76)
     }
 
     private var borderColor: Color {
         if danger { return Color.red.opacity(0.28) }
-        return primary ? GlassTheme.emerald.opacity(0.35) : Color.black.opacity(0.13)
+        return primary ? GlassTheme.emerald.opacity(0.35) : Color.primary.opacity(0.13)
     }
 
     var body: some View {
@@ -184,17 +197,17 @@ struct GlassKeyHint: View {
         HStack(spacing: 4) {
             Text(key)
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(Color.black.opacity(0.66))
+                .foregroundStyle(Color.primary.opacity(0.66))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
-                .background(Color.white.opacity(0.78), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .background(GlassTheme.cardBg.opacity(0.78), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .strokeBorder(Color.black.opacity(0.11), lineWidth: 0.6)
+                        .strokeBorder(Color.primary.opacity(0.11), lineWidth: 0.6)
                 )
             Text(label)
                 .font(.system(size: 11.5))
-                .foregroundStyle(Color.black.opacity(0.55))
+                .foregroundStyle(Color.primary.opacity(0.55))
         }
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -210,7 +223,7 @@ struct SettingsWhiteCard<Content: View>: View {
             content
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(GlassTheme.cardBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(GlassTheme.divider, lineWidth: 1)
@@ -231,7 +244,7 @@ struct SettingsPillBadge: View {
         case .ok: return GlassTheme.emeraldDark
         case .danger: return Color(red: 0.78, green: 0.14, blue: 0.24)
         case .warn: return Color(red: 0.72, green: 0.36, blue: 0.04)
-        case .neutral: return Color.black.opacity(0.65)
+        case .neutral: return Color.primary.opacity(0.65)
         }
     }
 
@@ -240,7 +253,7 @@ struct SettingsPillBadge: View {
         case .ok: return GlassTheme.emerald.opacity(0.13)
         case .danger: return Color(red: 0.90, green: 0.15, blue: 0.28).opacity(0.11)
         case .warn: return Color.orange.opacity(0.14)
-        case .neutral: return Color.black.opacity(0.06)
+        case .neutral: return Color.primary.opacity(0.06)
         }
     }
 
@@ -249,7 +262,7 @@ struct SettingsPillBadge: View {
         case .ok: return GlassTheme.emerald.opacity(0.28)
         case .danger: return Color(red: 0.90, green: 0.15, blue: 0.28).opacity(0.26)
         case .warn: return Color.orange.opacity(0.28)
-        case .neutral: return Color.black.opacity(0.10)
+        case .neutral: return Color.primary.opacity(0.10)
         }
     }
 
