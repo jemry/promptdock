@@ -266,13 +266,22 @@ final class SettingsModel {
         var n = 2
         while prompts.contains(where: { $0.form.id == id }) { id = "\(id)-\(n)"; n += 1 }
         let content = type == .action ? "（在这里写指令）\n\n{selection}\n" : ""
-        let row = PromptRow(form: PromptForm(id: id, title: type == .action ? "新动作" : "新提示词", type: type, content: content), isNew: true)
+        // 正筛选同类型的某个组时，新条目归入该组并保持筛选（与面板「在分组 tab 里新增默认该组」一致）；
+        // 类型不同时切到该类型的默认组（spec 9.7）
+        let filtered = promptSectionChips.first { $0.key == promptSectionFilter }.flatMap { chip in
+            sections(of: prompts).first { Self.sectionKey(type: $0.section.type, group: $0.section.group) == chip.key }?.section
+        }
+        let group = (filtered?.type == type) ? filtered!.group : PromptGroups.defaultName
+        var form = PromptForm(id: id, title: type == .action ? "新动作" : "新提示词", type: type, content: content)
+        if group != PromptGroups.defaultName { form.group = group }
+        let row = PromptRow(form: form, isNew: true)
         prompts.append(row)
         promptQuery = ""
         promptSelection = row.id
-        promptSectionFilter = nil
-        // 新条目归入默认组：该组若折叠着就展开，保证新条目可见
-        collapsedPromptSections.remove(Self.sectionKey(type: type, group: PromptGroups.defaultName))
+        let key = Self.sectionKey(type: type, group: group)
+        if promptSectionFilter != nil { promptSectionFilter = key }
+        // 新条目所在的组若折叠着就展开，保证新条目可见
+        collapsedPromptSections.remove(key)
     }
 
     /// 配置里是否已有日程动作（含未保存的新增行）。
