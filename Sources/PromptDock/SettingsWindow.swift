@@ -200,6 +200,32 @@ final class SettingsModel {
 
     var promptIndex: Int? { prompts.firstIndex { $0.id == promptSelection } }
 
+    /// 折叠的分节（键为 `type:group`）；只在本次打开设置期间保留。
+    var collapsedPromptSections: Set<String> = []
+
+    static func sectionKey(type: PromptType, group: String) -> String { "\(type.rawValue):\(group)" }
+
+    /// 左侧列表按「提示词 / 划词动作 → 分组 → 分类」分节（spec 9.7），排序规则在 Core 的 `PromptGroups.sections`。
+    /// 用行的 UUID 作条目 id，避免草稿里 id 重复或改名时对不上。
+    var promptSections: [(section: PromptSection, rows: [UUID: PromptRow])] {
+        let visible = filteredPrompts
+        let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id.uuidString, $0) })
+        let asPrompts = visible.map { row in
+            Prompt(id: row.id.uuidString, title: row.form.title, type: row.form.type,
+                   group: Self.nonEmpty(row.form.group), category: Self.nonEmpty(row.form.category), content: "")
+        }
+        return PromptGroups.sections(of: asPrompts, declared: declaredGroups).map { section in
+            var rows: [UUID: PromptRow] = [:]
+            for id in section.blocks.flatMap(\.ids) { if let row = byID[id] { rows[row.id] = row } }
+            return (section, rows)
+        }
+    }
+
+    private static func nonEmpty(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? nil : t
+    }
+
     var filteredPrompts: [PromptRow] {
         let q = promptQuery.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return prompts }
@@ -220,6 +246,8 @@ final class SettingsModel {
         prompts.append(row)
         promptQuery = ""
         promptSelection = row.id
+        // 新条目归入默认组：该组若折叠着就展开，保证新条目可见
+        collapsedPromptSections.remove(Self.sectionKey(type: type, group: PromptGroups.defaultName))
     }
 
     /// 配置里是否已有日程动作（含未保存的新增行）。
@@ -1779,12 +1807,30 @@ private struct PromptsTab: View {
                     .padding(.top, 10)
 
                 ScrollView {
-                    VStack(spacing: 3) {
-                        ForEach(model.filteredPrompts) { row in
-                            promptSidebarRow(row)
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        // 按「提示词 / 划词动作 → 分组 → 分类」分节（spec 9.7）；搜索时只显示有命中的组并全部展开
+                        let searching = !model.promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
+                        ForEach(Array(model.promptSections.enumerated()), id: \.offset) { _, entry in
+                            let section = entry.section
+                            let key = SettingsModel.sectionKey(type: section.type, group: section.group)
+                            let collapsed = !searching && model.collapsedPromptSections.contains(key)
+                            sectionHeader(section, collapsed: collapsed, key: key)
+                            if !collapsed {
+                                ForEach(Array(section.blocks.enumerated()), id: \.offset) { _, block in
+                                    if let category = block.category {
+                                        categoryHeader(category, group: section.group)
+                                    }
+                                    ForEach(block.ids, id: \.self) { id in
+                                        if let uuid = UUID(uuidString: id), let row = entry.rows[uuid] {
+                                            promptSidebarRow(row)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 8)
+                    .padding(.bottom, 6)
                 }
 
                 Rectangle().fill(GlassTheme.divider).frame(height: 1)
@@ -1821,6 +1867,41 @@ private struct PromptsTab: View {
         }
     }
 
+    private func sectionHeader(_ section: PromptSection, collapsed: Bool, key: String) -> some View {
+        let isAction = section.type == .action
+        let title: String = isAction
+            ? (section.group == PromptGroups.defaultName ? "⚡ 划词动作" : "⚡ 划词动作 · \(section.group)")
+            : "✦ \(section.group)"
+        return Button {
+            if collapsed { model.collapsedPromptSections.remove(key) } else { model.collapsedPromptSections.insert(key) }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .frame(width: 10)
+                Text(title).font(.system(size: 11.5, weight: .semibold))
+                Text("\(section.count)").font(.system(size: 11).monospacedDigit()).opacity(0.6)
+                Spacer()
+            }
+            .foregroundStyle(GlassTheme.inkSub)
+            .padding(.horizontal, 6)
+            .padding(.top, 10)
+            .padding(.bottom, 3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func categoryHeader(_ category: String, group: String) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(GlassTheme.dotColor(for: category)).frame(width: 6, height: 6)
+            Text(category).font(.system(size: 11, weight: .medium))
+        }
+        .foregroundStyle(GlassTheme.inkSub)
+        .padding(.leading, 22)
+        .padding(.top, 4)
+    }
+
     private func promptSidebarRow(_ row: PromptRow) -> some View {
         let selected = model.promptSelection == row.id
         let isAction = row.form.type == .action
@@ -1837,7 +1918,6 @@ private struct PromptsTab: View {
                         .foregroundStyle(GlassTheme.ink)
                         .lineLimit(1)
                     Spacer()
-                    SettingsPillBadge(text: isAction ? "⚡ 动作" : "✦ 片段", tone: isAction ? .neutral : .ok)
                 }
                 Text(row.form.id)
                     .font(.system(size: 11, design: .monospaced))
