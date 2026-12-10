@@ -80,6 +80,7 @@ struct HistoryView: View {
             ScrollView {
                 Text(entry.output)
                     .font(.system(size: 12))
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
             .frame(maxHeight: 260)
@@ -92,6 +93,7 @@ struct HistoryView: View {
             Text(title).font(.caption).foregroundStyle(.secondary)
             Text(text)
                 .font(.system(size: 12))
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .padding(8)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.3)))

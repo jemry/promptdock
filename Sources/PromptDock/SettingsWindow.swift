@@ -46,7 +46,6 @@ final class SettingsWindowController {
         } else {
             let w = NSWindow(contentViewController: host)
             w.title = "PromptDock 管理中心"
-            w.appearance = NSAppearance(named: .aqua)
             w.contentMinSize = NSSize(width: 880, height: 580)
             w.styleMask = NSWindow.StyleMask(arrayLiteral: .titled, .closable, .miniaturizable, .resizable)
             // 通用页加了「词汇收藏」分组，默认高度要能一屏放下；小屏不超过可用高度
@@ -601,7 +600,7 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
                     topTabButton(.general, label: "⚙️ 通用与存储")
-                    topTabButton(.providers, label: "🔌 模型服务 (localhost/GLM)")
+                    topTabButton(.providers, label: "🔌 模型服务")
                     if model.savedCommandsEnabled {
                         topTabButton(.commands, label: "⌨️ 终端命令与看板")
                     }
@@ -609,12 +608,12 @@ struct SettingsView: View {
                     topTabButton(.history, label: "📊 调用历史台账")
                 }
                 .padding(3.5)
-                .background(Color.black.opacity(0.06), in: Capsule())
+                .background(Color.primary.opacity(0.06), in: Capsule())
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
-            .background(Color.white)
+            .background(GlassTheme.cardBg)
 
             Rectangle().fill(GlassTheme.divider).frame(height: 1)
 
@@ -665,10 +664,9 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 10)
-            .background(Color.white)
+            .background(GlassTheme.cardBg)
         }
         .frame(minWidth: 880, minHeight: 580)
-        .environment(\.colorScheme, .light)
         .tint(GlassTheme.emerald)
     }
 
@@ -681,13 +679,13 @@ struct SettingsView: View {
                 .font(.system(size: 12.5, weight: active ? .semibold : .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(active ? GlassTheme.ink : Color.black.opacity(0.62))
+                .foregroundStyle(active ? GlassTheme.ink : Color.primary.opacity(0.62))
                 .padding(.horizontal, 13)
                 .padding(.vertical, 5.5)
                 .background {
                     if active {
                         Capsule()
-                            .fill(Color.white)
+                            .fill(GlassTheme.cardBg)
                             .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
                     }
                 }
@@ -979,7 +977,7 @@ private struct GeneralTab: View {
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 12.5, weight: .semibold))
-            .foregroundStyle(Color.black.opacity(0.62))
+            .foregroundStyle(Color.primary.opacity(0.62))
             .padding(.leading, 4)
     }
 
@@ -1122,12 +1120,12 @@ private struct ProvidersTab: View {
             if let i = model.selectedIndex {
                 ProviderDetailPane(model: model, index: i)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white)
+                    .background(GlassTheme.cardBg)
             } else {
                 Text("点击左下角「＋ 新增通道」添加模型服务")
                     .foregroundStyle(GlassTheme.inkSub)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white)
+                    .background(GlassTheme.cardBg)
             }
         }
     }
@@ -1174,7 +1172,7 @@ private struct ProvidersTab: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Color.white : Color.clear)
+                    .fill(selected ? GlassTheme.cardBg : Color.clear)
                     .shadow(color: selected ? .black.opacity(0.06) : .clear, radius: 2, y: 1)
             )
             .overlay(
@@ -1391,7 +1389,7 @@ private struct ProviderDetailPane: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color.black.opacity(0.62))
+                .foregroundStyle(Color.primary.opacity(0.62))
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1467,7 +1465,7 @@ private struct CommandsTab: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 9)
-            .background(Color.white.opacity(0.85))
+            .background(GlassTheme.cardBg.opacity(0.85))
 
             Rectangle().fill(GlassTheme.divider).frame(height: 1)
 
@@ -1499,7 +1497,7 @@ private struct CommandsTab: View {
                                     .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(model.commandShowHidden ? GlassTheme.emeraldDark : GlassTheme.inkSub)
                                     .padding(.horizontal, 8).padding(.vertical, 3.5)
-                                    .background(model.commandShowHidden ? GlassTheme.emerald.opacity(0.15) : Color.black.opacity(0.05), in: Capsule())
+                                    .background(model.commandShowHidden ? GlassTheme.emerald.opacity(0.15) : Color.primary.opacity(0.05), in: Capsule())
                             }
                             .buttonStyle(.plain)
                         }
@@ -1525,12 +1523,12 @@ private struct CommandsTab: View {
                 if model.selectedCommandIndex != nil {
                     CommandDetailPane(model: model)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.white)
+                        .background(GlassTheme.cardBg)
                 } else {
                     Text("在左侧选择一条命令查看或点右上角「＋ 新增自定义命令」")
                         .foregroundStyle(GlassTheme.inkSub)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.white)
+                        .background(GlassTheme.cardBg)
                 }
             }
         }
@@ -1548,7 +1546,7 @@ private struct CommandsTab: View {
                 .foregroundStyle(active ? GlassTheme.emeraldDark : GlassTheme.inkSub)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3.5)
-                .background(active ? GlassTheme.emerald.opacity(0.15) : Color.black.opacity(0.05), in: Capsule())
+                .background(active ? GlassTheme.emerald.opacity(0.15) : Color.primary.opacity(0.05), in: Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -1581,7 +1579,7 @@ private struct CommandsTab: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Color.white : Color.clear)
+                    .fill(selected ? GlassTheme.cardBg : Color.clear)
                     .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
             )
             .overlay(
@@ -1659,7 +1657,7 @@ private struct CommandDetailPane: View {
                     }
                 }
 
-                cmdField("口语化搜索同义词（空格分隔，支持全拼/首字母检索；AI 生命令复用后自动追加）") {
+                cmdField("口语化搜索同义词（空格分隔，支持全拼/首字母检索；AI 候选存入命令库时会追加当时的问法）") {
                     TextField("如：端口 占用 lsof", text: $model.cmdKeywords)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12.5))
@@ -1735,7 +1733,7 @@ private struct CommandDetailPane: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color.black.opacity(0.62))
+                .foregroundStyle(Color.primary.opacity(0.62))
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1789,12 +1787,12 @@ private struct PromptsTab: View {
             if let i = model.promptIndex {
                 PromptDetailPane(model: model, index: i)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white)
+                    .background(GlassTheme.cardBg)
             } else {
                 Text("选择左侧条目，或点左下角新增提示词 / 划词动作")
                     .foregroundStyle(GlassTheme.inkSub)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white)
+                    .background(GlassTheme.cardBg)
             }
         }
     }
@@ -1827,7 +1825,7 @@ private struct PromptsTab: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? Color.white : Color.clear)
+                    .fill(selected ? GlassTheme.cardBg : Color.clear)
                     .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
             )
             .overlay(
@@ -2004,7 +2002,7 @@ private struct PromptDetailPane: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(label)
                 .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Color.black.opacity(0.62))
+                .foregroundStyle(Color.primary.opacity(0.62))
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2072,7 +2070,7 @@ private struct HistoryTab: View {
                     .foregroundStyle(GlassTheme.inkSub)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(Color.black.opacity(0.025))
+                    .background(Color.primary.opacity(0.025))
 
                     if model.filteredHistory.isEmpty {
                         Text(model.general.keepHistory

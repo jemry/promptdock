@@ -2,7 +2,7 @@
 
 macOS 菜单栏提示词管理器。在任何输入框里按 **⌥Space** 呼出面板，搜索提示词后回车，内容直接粘贴到原来的位置；选中一段文字按 **⌥⇧Space**，可以用预设的提示词调用大模型改写，结果替换原文。
 
-<p align="center"><img src="docs/screenshots/prompt-panel.png" width="720" alt="提示词面板：左侧搜索结果，右侧预览内容"></p>
+<p align="center"><img src="docs/screenshots/prompt-panel.png" width="780" alt="提示词面板：左侧搜索结果，右侧预览内容"></p>
 
 - **快速查找**：模糊搜索标题、关键词、标签和内容，中文标题还支持拼音与首字母（`pcwt` → 排查问题），按使用频率和最近使用时间自动排序
 - **面板内维护**：⌥Space 面板底栏 ⊕ 新增、条目右键编辑/删除，保存即写入 YAML 生效，不用打开配置文件

@@ -86,6 +86,16 @@ import Testing
         #expect(!CommandDanger.isDangerous(cmd))
     }
 
+    /// qwen 关闭思考时偶尔把思考内容漏进正文：同一段 JSON 输出两遍，中间夹 </think>（CLAUDE.md 踩坑记录）。
+    @Test func suggestionsSurviveLeakedThinkingAndSurroundingText() throws {
+        let one = #"[{"title":"看端口","cmd":"lsof -nP -iTCP:8080 -sTCP:LISTEN","desc":"d","explain":"e","warn":false}]"#
+        let leaked = "我先想想 [草稿] …\n" + one + "\n</think>\n好的，结果如下：\n```json\n" + one + "\n```"
+        let items = try CommandAIService.parseSuggestedCandidates(rawOutput: leaked, query: "端口")
+        #expect(items.map(\.cmd) == ["lsof -nP -iTCP:8080 -sTCP:LISTEN"])
+        let prose = "说明文字里有 [括号]，然后：" + one
+        #expect(try CommandAIService.parseSuggestedCandidates(rawOutput: prose, query: "端口").count == 1)
+    }
+
     @Test func suggestionsUseLocalDangerRulesEvenIfModelSaysSafe() throws {
         let raw = #"[{"title":"清理","cmd":"rm -fr ./build","desc":"删除","explain":"","warn":false}]"#
         let items = try CommandAIService.parseSuggestedCandidates(rawOutput: raw, query: "清理构建")
