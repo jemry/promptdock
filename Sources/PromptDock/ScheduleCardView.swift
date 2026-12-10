@@ -3,7 +3,7 @@ import SwiftUI
 
 /// 日程确认卡（spec 9.9）：显示模型解析出的草稿，可改标题、时间、日历与提醒；↩ 写入。
 struct ScheduleCardView: View {
-    @ObservedObject var model: PanelModel
+    @Bindable var model: PanelModel
     var onToggleKind: () -> Void
     var onConfirm: () -> Void
     var onUndo: () -> Void
@@ -56,15 +56,15 @@ struct ScheduleCardView: View {
                         }
                     }
                     if let location = draft.location {
-                        GridRow { label("地点"); Text(location).textSelection(.enabled) }
+                        GridRow { label("地点"); Text(location) }
                     }
                     if let notes = draft.notes {
-                        GridRow { label("备注"); Text(notes).lineLimit(2).textSelection(.enabled) }
+                        GridRow { label("备注"); Text(notes).lineLimit(2) }
                     }
                     GridRow {
                         label("原文")
                         Text(model.activeInput.replacingOccurrences(of: "\n", with: " "))
-                            .lineLimit(2).foregroundStyle(.secondary).textSelection(.enabled)
+                            .lineLimit(2).foregroundStyle(.secondary)
                     }
                 }
                 .disabled(locked)

@@ -15,6 +15,15 @@ public enum OutputMode: String, Sendable, Equatable {
     case replace, copy, show
     /// 解析为日程或待办，确认后写入系统日历 / 提醒事项（spec 9.9）。
     case schedule
+    /// 不调用大模型，直接将选中原文复制到剪贴板。
+    case copyRaw = "copy_raw"
+    /// 不调用大模型，直接将选中原文归档至 Obsidian 剪藏笔记目录。
+    case obsidianClip = "obsidian_clip"
+
+    /// 是否为免大模型本地直出动作。
+    public var isLocalAction: Bool {
+        self == .copyRaw || self == .obsidianClip
+    }
 }
 
 public struct Prompt: Sendable, Equatable, Identifiable {
@@ -72,6 +81,10 @@ public struct Prompt: Sendable, Equatable, Identifiable {
 public struct HotkeySettings: Sendable, Equatable {
     public var promptPanel = "option+space"
     public var actionPanel = "option+shift+space"
+    /// 命令页直达快捷键（spec 16.1）：nil = 不注册。
+    public var commandPanel: String? = nil
+    /// ⌥Space 智能分流（spec 16.1）：默认关闭。
+    public var smartDispatch = false
     public init() {}
 }
 
@@ -85,6 +98,8 @@ public struct LLMSettings: Sendable, Equatable {
     public static let allowedEfforts: Set<String> = ["low", "medium", "high", "xhigh", "max"]
     /// 默认使用的服务（providers 中的名字）。
     public var provider = ProviderConfig.defaultAnthropic.name
+    /// 命令生成/解释专用服务；nil 表示跟随默认 provider。
+    public var commandProvider: String? = nil
     /// Anthropic 官方接口的默认 effort。
     public var effort = "medium"
     public init() {}
@@ -170,6 +185,53 @@ public struct VocabularySettings: Sendable, Equatable {
     public init() {}
 }
 
+
+/// 终端命令开关（spec 16.1）：默认全部关闭；子开关只在总开关开启时生效。
+public struct CommandScanSettings: Sendable, Equatable {
+    public var enabled: Bool
+    public var scanZshrc: Bool
+    public var scanScripts: Bool
+    public var scanPastePinboards: Bool
+    public var aiGenerate: Bool
+
+    public static let `default` = CommandScanSettings()
+
+    public init(enabled: Bool = false, scanZshrc: Bool = false, scanScripts: Bool = false,
+                scanPastePinboards: Bool = false, aiGenerate: Bool = false) {
+        self.enabled = enabled
+        self.scanZshrc = scanZshrc
+        self.scanScripts = scanScripts
+        self.scanPastePinboards = scanPastePinboards
+        self.aiGenerate = aiGenerate
+    }
+
+    public var zshrcActive: Bool { enabled && scanZshrc }
+    public var scriptsActive: Bool { enabled && scanScripts }
+    public var pastePinboardsActive: Bool { enabled && scanPastePinboards }
+    public var aiGenerateActive: Bool { enabled && aiGenerate }
+}
+
+/// 划词与结果收藏笔记归档拆分粒度。
+public enum ClipArchiveSplit: String, Sendable, Equatable, CaseIterable {
+    case topic
+    case month
+    case day
+    case single
+}
+
+/// 划词剪藏与笔记归档配置（默认自动关联活跃 Obsidian 库的 剪藏/划词收集/）。
+public struct ClipArchiveSettings: Sendable, Equatable {
+    public var dir: String?
+    public var split: ClipArchiveSplit
+
+    public static let `default` = ClipArchiveSettings()
+
+    public init(dir: String? = nil, split: ClipArchiveSplit = .topic) {
+        self.dir = dir
+        self.split = split
+    }
+}
+
 public struct Settings: Sendable, Equatable {
     public var hotkeys = HotkeySettings()
     public var paste = PasteSettings()
@@ -182,6 +244,8 @@ public struct Settings: Sendable, Equatable {
     public var vocabulary = VocabularySettings()
     /// 自然语言日程（spec 9.9）。
     public var schedule = ScheduleSettings()
+    public var commands = CommandScanSettings()
+    public var clipArchive = ClipArchiveSettings()
     public init() {}
 }
 

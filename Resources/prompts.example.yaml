@@ -9,6 +9,13 @@ settings:
   paste:
     restore_clipboard: true              # 粘贴后恢复原剪贴板内容
     restore_delay_ms: 500
+  # 终端命令（可选功能，默认全部关闭；spec 第 16 节）。开启后面板顶部出现「终端命令」页
+  # commands:
+  #   enabled: true
+  #   scan_zshrc: true             # 扫描 ~/.zshrc 的 alias 与函数（只读）
+  #   scan_scripts: true           # 扫描 ~/scripts、~/.local/bin
+  #   scan_paste_pinboards: false  # 读取 Paste.app 收藏看板（只在内存中）
+  #   ai_generate: false           # ⌘K 把搜索框文字发给模型生成命令
   llm:
     provider: claude                     # 默认服务；单条 action 可用 provider / model 字段覆盖
     effort: medium                       # Anthropic 官方接口的思考深度：low / medium / high / xhigh / max
@@ -94,3 +101,21 @@ prompts:
     content: |
       把下面的内容整理成一条日程或待办：
     output: schedule
+
+  # 免大模型本地动作：直接复制选区原文（0ms，不走 LLM）
+  - id: copy-raw
+    title: 复制原文
+    type: action
+    keywords: [复制, 拷贝, copy, fz]
+    tags: [划词]
+    content: "{selection}"
+    output: copy_raw
+
+  # 免大模型本地动作：原文直接归档到 Obsidian 剪藏笔记
+  - id: collect-raw
+    title: 直接收藏到笔记
+    type: action
+    keywords: [收藏, 剪藏, 笔记, obsidian, clip, sc]
+    tags: [划词]
+    content: "{selection}"
+    output: obsidian_clip

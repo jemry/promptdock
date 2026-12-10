@@ -3,10 +3,40 @@ import ApplicationServices
 import PromptDockCore
 
 /// 粘贴流程（spec 8.2）：备份剪贴板 → 写入 → 激活原应用 → 模拟 ⌘V → 延时恢复剪贴板。
+/// 扩展支持终端宿主识别（命令上屏强制剥离末尾换行符，绝不自动敲回车执行）。
 @MainActor
 enum PasteService {
 
+    static let terminalBundleIDs: Set<String> = [
+        "com.mitchellh.ghostty",
+        "com.googlecode.iterm2",
+        "com.apple.Terminal",
+        "dev.warp.Warp-Stable",
+        "io.alacritty",
+        "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm",
+    ]
+
     static var isTrusted: Bool { AXIsProcessTrusted() }
+
+    static func isTerminalApp(_ app: NSRunningApplication?) -> Bool {
+        guard let app else { return false }
+        if let bid = app.bundleIdentifier, terminalBundleIDs.contains(bid) {
+            return true
+        }
+        let name = (app.localizedName ?? "").lowercased()
+        return name.contains("ghostty") || name.contains("iterm") || name.contains("terminal")
+    }
+
+    static func findRunningTerminal() -> NSRunningApplication? {
+        let apps = NSWorkspace.shared.runningApplications
+        for bid in ["com.mitchellh.ghostty", "com.googlecode.iterm2", "com.apple.Terminal", "dev.warp.Warp-Stable", "com.github.wez.wezterm"] {
+            if let found = apps.first(where: { $0.bundleIdentifier == bid }) {
+                return found
+            }
+        }
+        return nil
+    }
 
     /// 弹出系统的辅助功能授权提示（仅在未授权时生效）。
     static func requestTrust() {
@@ -18,6 +48,37 @@ enum PasteService {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
+    }
+
+    /// 终端命令安全投递：剥离首尾换行符绝不自动执行；宿主为终端（或按 ⇧↩）时粘贴上屏，否则复制到剪贴板。
+    @discardableResult
+    static func deliverCommand(
+        _ rawCommand: String,
+        into sourceApp: NSRunningApplication?,
+        forceSendToTerminal: Bool,
+        settings: PasteSettings
+    ) -> Bool {
+        let clean = rawCommand
+            .trimmingCharacters(in: .newlines)
+            .replacingOccurrences(of: "\r", with: "")
+        // 中间含换行的命令粘贴进终端时，前面的行可能被直接执行：只复制，由用户确认后自己粘贴（spec 16.3）
+        if clean.contains("\n") {
+            copy(clean)
+            return false
+        }
+
+        let shouldPaste = isTrusted && (isTerminalApp(sourceApp) || forceSendToTerminal)
+        guard shouldPaste else {
+            copy(clean)
+            return false
+        }
+        let target = isTerminalApp(sourceApp) ? sourceApp : (findRunningTerminal() ?? sourceApp)
+        guard let target else {
+            copy(clean)
+            return false
+        }
+        paste(clean, into: target, settings: settings)
+        return true
     }
 
     /// 粘贴流程借用剪贴板的内容：标记为临时 + 自动生成（nspasteboard.org 约定），

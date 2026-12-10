@@ -6,19 +6,20 @@ import SwiftUI
 final class FloatingPanel: NSPanel {
     init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 420),
-            styleMask: [.nonactivatingPanel, .titled, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 780, height: 500),
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
-        titleVisibility = .hidden
-        titlebarAppearsTransparent = true
-        [.closeButton, .miniaturizeButton, .zoomButton].forEach { standardWindowButton($0)?.isHidden = true }
         isFloatingPanel = true
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
         hidesOnDeactivate = false
         isMovableByWindowBackground = true
         isReleasedWhenClosed = false
+        appearance = NSAppearance(named: .aqua)
     }
 
     override var canBecomeKey: Bool { true }
@@ -59,6 +60,12 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var onFavorite: (String, String, PhoneticInfo?, @escaping (FavoriteResult) -> Void) -> Void = { _, _, _, _ in }
     /// 外部入口收藏确认后执行（调模型 + 写词汇表），由 AppDelegate 实现。
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
+    /// 📑 存入笔记（结果页 footer），由 AppDelegate 按 clipArchive 配置写盘。
+    var onArchiveToNote: () -> Void = {}
+    var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
+    /// 终端命令开关（spec 16.1），由 AppDelegate 在配置加载后设置，每次 show 时传给模型。
+    var commandsEnabled = false
+    var aiGenerateEnabled = false
     /// 日程确认卡 ⇥ / 类型切换按钮：日程 ↔ 待办（spec 9.9），由 AppDelegate 实现（需要设置与日历列表）。
     var onToggleScheduleKind: () -> Void = {}
     /// 日程确认卡 ⌘Z / 撤销按钮：删除刚写入的一条。
@@ -72,6 +79,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     private var keyMonitor: Any?
     /// 呼出面板时的前台应用：剪贴板工具（Paste）关闭后会切回它，此时面板重新拿回焦点（spec 8.1）。
     private var hostPID: pid_t?
+    private weak var lastExternalApp: NSRunningApplication?
+    private var persistentAppTracker: NSObjectProtocol?
     /// 剪贴板工具接管了焦点，面板保持打开等它关闭。
     private var awaitingClipboardTool = false
     private var activationObserver: NSObjectProtocol?
@@ -136,6 +145,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 self.onFavorite(source, explanation, phonetic, completion)
             },
             onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) },
+            onArchiveToNote: { [weak self] in self?.onArchiveToNote() },
+            onQuickAddCommand: { [weak self] t, c, kw in self?.onQuickAddCommand(t, c, kw) },
             onToggleScheduleKind: { [weak self] in self?.onToggleScheduleKind() },
             onConfirmSchedule: { [weak self] in self?.onCommand(.paste) },
             onUndoSchedule: { [weak self] in self?.onUndoSchedule() }
@@ -144,21 +155,55 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         host.safeAreaRegions = []
         // 面板固定浅色外观：毛玻璃与文字语义色都按浅色解析。
         // 深色壁纸下 behindWindow 混合会把 popover 材质拖成灰紫，主题绿叠上去发闷（用户反馈）
-        host.appearance = NSAppearance(named: .vibrantLight)
+        host.safeAreaRegions = []
+        host.appearance = NSAppearance(named: .aqua)
         panel.contentView = host
+        if let front = NSWorkspace.shared.frontmostApplication,
+           front.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+            lastExternalApp = front
+            model.hostAppName = front.localizedName ?? "桌面"
+            model.hostIsTerminal = PasteService.isTerminalApp(front)
+        }
+        persistentAppTracker = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            MainActor.assumeIsolated {
+                guard let self, let app,
+                      app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                      app.bundleIdentifier != "com.wiheads.paste" else { return }
+                self.lastExternalApp = app
+            }
+        }
     }
 
     func show(mode: PanelMode, prompts: [Prompt], frecency: [String: Double], notice: String?,
               selectionSourceApp: String? = nil, favorites: Set<String> = [],
-              declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:]) {
+              declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:],
+              commandItems: [CommandItem] = [], initialGroup: String? = nil) {
         // 打开时读一次剪贴板可跑性：空剪贴板 ✨ 直接禁用，误触不再弹橙色警告（引导进 tooltip）
         model.clipboardHasText = (NSPasteboard.general.string(forType: .string)?
             .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
         model.prepare(mode: mode, prompts: prompts, frecency: frecency, notice: notice,
                       selectionSourceApp: selectionSourceApp, favorites: favorites,
-                      declaredGroups: declaredGroups, declaredCategories: declaredCategories)
+                      declaredGroups: declaredGroups, declaredCategories: declaredCategories,
+                      commandItems: commandsEnabled ? commandItems : [],
+                      initialGroup: commandsEnabled ? initialGroup : nil,
+                      commandsEnabled: commandsEnabled, aiGenerateEnabled: aiGenerateEnabled)
         position()
-        hostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let targetHost: NSRunningApplication? = {
+            if let frontApp, frontApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
+                lastExternalApp = frontApp
+                return frontApp
+            }
+            return lastExternalApp
+        }()
+        hostPID = targetHost?.processIdentifier ?? frontApp?.processIdentifier
+        if let targetHost {
+            model.hostAppName = targetHost.localizedName ?? "桌面"
+            model.hostIsTerminal = PasteService.isTerminalApp(targetHost)
+        }
         awaitingClipboardTool = false
         panel.makeKeyAndOrderFront(nil)
         installKeyMonitor()
@@ -276,12 +321,30 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             hide()
             return true
         case .paste, .copy:
+            // 无结果时按 ↩ 不外发（spec 16.6）：⌘K 是唯一的生成入口
+            onCommand(command)
+            return true
+        case .shiftPaste:
+            // ⇧↩ 只对命令条目有「强制送终端」的含义；提示词、动作与 ↩ 相同（spec 16.3）
+            onCommand(model.selectedCommand != nil && model.phase == .choosing ? .shiftPaste : .paste)
+            return true
+        case .explainCommand:
+            // ⌘E 仅命令页、选中命令条目时生效；其余场景放行给输入框（spec 16.2、16.3）
+            guard model.commandsEnabled, model.domain == .commands, model.phase == .choosing,
+                  model.selectedCommand != nil else { return false }
+            onCommand(command)
+            return true
+        case .askAICommand:
+            // ⌘K 仅命令页且开启了 AI 生成时生效（spec 16.3）
+            guard model.aiGenerateEnabled, model.domain == .commands || model.domain == .ai,
+                  model.phase == .choosing else { return false }
             onCommand(command)
             return true
         case .select(let index):
             // 数字直选：仅选择阶段且搜索框为空时生效（正在输入时数字是内容，放行给输入框）。
             // 输入回退模式下输入框是待处理内容，首字符可能就是数字（如「1+1 等于几」），一律放行
             guard model.phase == .choosing, model.query.isEmpty, !model.isInputFallbackMode,
+                  !model.isEditingCommandParam, !model.showQuickAddCommand,
                   model.results.indices.contains(index - 1) else { return false }
             model.selection = index - 1
             onCommand(.paste)
@@ -304,13 +367,22 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             onToggleScheduleKind()
             return true
         case .cycleGroup:
-            // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）
-            guard model.mode == .prompts, model.phase == .choosing, model.hasGroups else { return false }
+            if model.commandsEnabled {
+                guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand else { return false }
+            } else {
+                // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）
+                guard model.mode == .prompts, model.phase == .choosing, model.hasGroups else { return false }
+            }
             model.cycleGroup()
             return true
         case .cycleCategory(let delta):
-            // [ / ] 分类循环：当前分组有分类才生效
-            guard model.mode == .prompts, model.phase == .choosing, !model.groupCategories.isEmpty else { return false }
+            if model.commandsEnabled {
+                guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand,
+                      (model.domain == .commands || model.domain == .prompts) else { return false }
+            } else {
+                // [ / ] 分类循环：当前分组有分类才生效（spec 8.1）
+                guard model.mode == .prompts, model.phase == .choosing, !model.groupCategories.isEmpty else { return false }
+            }
             model.cycleCategory(delta)
             return true
         case .toggleFavorite:
@@ -372,6 +444,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 keyCode: event.keyCode,
                 commandKey: event.modifierFlags.contains(.command),
                 controlKey: event.modifierFlags.contains(.control),
+                shiftKey: event.modifierFlags.contains(.shift),
                 hasMarkedText: composing
             ) else { return event }
             // handle 返回 false 表示该命令在当前场景不适用（如 ← 在搜索框里），事件放行给输入控件

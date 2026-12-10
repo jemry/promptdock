@@ -21,6 +21,40 @@ enum SelectionService {
         return nil
     }
 
+
+    /// 供 ⌥Space 智能分流使用：优先 0ms AX 读取；若前台是终端应用且 AX 无选区则立即返回 nil（不发模拟 ⌘C 避免终端蜂鸣与延迟）。
+    static func readForSmartDispatch(frontmostApp: NSRunningApplication?) async -> (text: String, source: Source)? {
+        if let raw = readViaAccessibility(), let text = SelectionFilter.accept(raw) {
+            return (text, .accessibility)
+        }
+        if PasteService.isTerminalApp(frontmostApp) {
+            return nil
+        }
+        guard PasteService.isTrusted else { return nil }
+        if let raw = await readViaCopyFast() {
+            if let text = SelectionFilter.accept(raw) { return (text, .copy) }
+        }
+        return nil
+    }
+
+    private static func readViaCopyFast() async -> String? {
+        let pb = NSPasteboard.general
+        let snapshot = PasteboardSnapshot.capture(pb)
+        let before = pb.changeCount
+        KeyboardEvents.postCommand(key: 8)
+        var text: String?
+        for _ in 0..<7 {
+            try? await Task.sleep(for: .milliseconds(18))
+            if pb.changeCount != before {
+                text = pb.string(forType: .string)
+                break
+            }
+        }
+        if pb.changeCount != before { snapshot.restore(to: pb) }
+        guard let text, !text.isEmpty else { return nil }
+        return text
+    }
+
     /// 优先：辅助功能接口直接读取焦点元素的选区。
     private static func readViaAccessibility() -> String? {
         let system = AXUIElementCreateSystemWide()

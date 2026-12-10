@@ -56,7 +56,7 @@ public enum ConfigWriter {
         return try update(text, from: current, to: target)
     }
 
-    private static func replaceSection(_ key: String, with block: String, in lines: inout [String], insertAfter anchor: String?) throws {
+    static func replaceSection(_ key: String, with block: String, in lines: inout [String], insertAfter anchor: String?) throws {
         if let start = lines.firstIndex(where: { isTopLevelKey($0, key) }) {
             var end = start + 1
             while end < lines.count, !isTopLevelLine(lines[end]) { end += 1 }
@@ -108,18 +108,28 @@ public enum ConfigWriter {
 
     static func serialize(_ s: Settings) throws -> String {
         var pairs: [(Node, Node)] = [
-            ("hotkeys", map([
-                ("prompt_panel", str(s.hotkeys.promptPanel)),
-                ("action_panel", str(s.hotkeys.actionPanel)),
-            ])),
+            ("hotkeys", {
+                var hk: [(Node, Node)] = [
+                    ("prompt_panel", str(s.hotkeys.promptPanel)),
+                    ("action_panel", str(s.hotkeys.actionPanel)),
+                ]
+                if let cp = s.hotkeys.commandPanel, !cp.isEmpty { hk.append(("command_panel", str(cp))) }
+                // 只写与默认值不同的项（spec 16.1）
+                if s.hotkeys.smartDispatch { hk.append(("smart_dispatch", Node("true"))) }
+                return map(hk)
+            }()),
             ("paste", map([
                 ("restore_clipboard", Node(s.paste.restoreClipboard ? "true" : "false")),
                 ("restore_delay_ms", Node(String(s.paste.restoreDelayMs))),
             ])),
-            ("llm", map([
-                ("provider", str(s.llm.provider)),
-                ("effort", str(s.llm.effort)),
-            ])),
+            ("llm", {
+                var lm: [(Node, Node)] = [("provider", str(s.llm.provider))]
+                if let cmdProv = s.llm.commandProvider, !cmdProv.isEmpty {
+                    lm.append(("command_provider", str(cmdProv)))
+                }
+                lm.append(("effort", str(s.llm.effort)))
+                return map(lm)
+            }()),
         ]
         var providers: [(Node, Node)] = []
         for name in s.providers.keys.sorted() {
@@ -162,6 +172,25 @@ public enum ConfigWriter {
             schedule.append(("alert_minutes", Node(String(s.schedule.alertMinutes))))
         }
         if !schedule.isEmpty { pairs.append(("schedule", map(schedule))) }
+        // 终端命令开关（spec 16.1）：只写与默认值（全部 false）不同的项
+        let cmdDefaults = CommandScanSettings.default
+        var cmds: [(Node, Node)] = []
+        for (key, value, def) in [
+            ("enabled", s.commands.enabled, cmdDefaults.enabled),
+            ("scan_zshrc", s.commands.scanZshrc, cmdDefaults.scanZshrc),
+            ("scan_scripts", s.commands.scanScripts, cmdDefaults.scanScripts),
+            ("scan_paste_pinboards", s.commands.scanPastePinboards, cmdDefaults.scanPastePinboards),
+            ("ai_generate", s.commands.aiGenerate, cmdDefaults.aiGenerate),
+        ] where value != def {
+            cmds.append((Node(key), Node(value ? "true" : "false")))
+        }
+        if !cmds.isEmpty { pairs.append(("commands", map(cmds))) }
+        if s.clipArchive != .default {
+            var ca: [(Node, Node)] = []
+            if let d = s.clipArchive.dir { ca.append(("dir", str(d))) }
+            if s.clipArchive.split != .topic { ca.append(("split", str(s.clipArchive.split.rawValue))) }
+            if !ca.isEmpty { pairs.append(("clip_archive", map(ca))) }
+        }
         return try Yams.serialize(node: map([("settings", map(pairs))]), indent: 2, width: -1, allowUnicode: true)
     }
 
