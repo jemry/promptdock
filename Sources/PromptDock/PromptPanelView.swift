@@ -180,7 +180,7 @@ struct PromptPanelView: View {
         switch model.domain {
         case .commands:
             return model.aiGenerateEnabled
-                ? "搜索终端命令、服务器 IP、口语词、拼音首字母，或描述需求后按 ⌘K 让 AI 生成…"
+                ? "搜索命令、服务器 IP、拼音首字母，或描述需求后按 ⌘K 生成…"
                 : "搜索终端命令、服务器 IP、口语词、拼音首字母…"
         case .actions:
             return model.isInputFallbackMode
@@ -1732,6 +1732,7 @@ struct PromptPanelView: View {
                         || (model.domain == .commands && model.commandSubcategories.count > 1) {
                         GlassKeyHint(key: "[]", label: "分类")
                     }
+                    GlassKeyHint(key: "⌘1-9", label: "直选")
                     GlassKeyHint(key: "esc", label: "关闭")
                 }
             } else {
