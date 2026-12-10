@@ -6,6 +6,8 @@ public enum PanelCommand: Sendable, Equatable {
     case openSettings
     /// ⇥ Tab 切到下一个分组（2026-12-03）；是否生效由面板按模式与阶段判断。
     case cycleGroup
+    /// ⇧⇥：命令参数框里向前移动；开启命令功能时切到上一个页签；关闭时与 ⇥ 相同（spec 16.3）。
+    case cycleGroupBackward
     /// [ / ] 切换分类：-1 上一个、+1 下一个（「全部」参与循环）。
     case cycleCategory(Int)
     /// ⌘D 收藏 / 取消收藏当前选中条目（2026-12-03）。
@@ -35,7 +37,7 @@ public enum PanelKeyRouter {
         if keyCode == 14, commandKey, !controlKey { return .explainCommand }  // ⌘E 命令解释
         if keyCode == 40, commandKey, !controlKey { return .askAICommand }    // ⌘K AI生成命令
         if !commandKey {
-            if keyCode == 48 { return .cycleGroup }            // Tab
+            if keyCode == 48 { return shiftKey ? .cycleGroupBackward : .cycleGroup }   // Tab / ⇧Tab
             if keyCode == 33 { return .cycleCategory(-1) }     // [
             if keyCode == 30 { return .cycleCategory(1) }      // ]
         }

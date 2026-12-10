@@ -321,18 +321,42 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         case .moveDown:
             if model.phase == .choosing { model.move(1) }
             return true
+        case .close where model.isEditingCommandParam:
+            // 参数框里按 Esc 回到搜索框，不关面板
+            model.focusSearch()
+            return true
         case .close:
             // 有 ⌘K 候选时 Esc 先清除候选，再按一次才关闭面板（spec 16.3）
             if model.phase == .choosing, model.clearAICandidates() { return true }
             hide()
             return true
-        case .paste, .copy:
-            // 无结果时按 ↩ 不外发（spec 16.6）：⌘K 是唯一的生成入口
-            onCommand(command)
-            return true
-        case .shiftPaste:
+        case .paste, .shiftPaste:
+            // 命令有空参数时 ↩ / ⇧↩ 先跳参数，填完再投递（spec 16.3「参数填写」）
+            if model.phase == .choosing, !model.isFormActive, let cmd = model.selectedCommand,
+               let target = CommandParamFill.returnTarget(params: cmd.params, values: model.commandParamValues,
+                                                          editing: model.editingParamName) {
+                model.focusParam(target)
+                return true
+            }
+            if command == .paste {
+                // 无结果时按 ↩ 不外发（spec 16.6）：⌘K 是唯一的生成入口
+                onCommand(command)
+                return true
+            }
             // ⇧↩ 只对命令条目有「强制送终端」的含义；提示词、动作与 ↩ 相同（spec 16.3）
             onCommand(model.selectedCommand != nil && model.phase == .choosing ? .shiftPaste : .paste)
+            return true
+        case .copy:
+            onCommand(command)
+            return true
+        case .cycleGroup where model.isEditingCommandParam,
+             .cycleGroupBackward where model.isEditingCommandParam:
+            // 参数框里 ⇥ / ⇧⇥ 在参数之间循环，不切页
+            if let cmd = model.selectedCommand,
+               let next = CommandParamFill.adjacent(params: cmd.params, current: model.editingParamName,
+                                                    step: command == .cycleGroup ? 1 : -1) {
+                model.focusParam(next)
+            }
             return true
         case .explainCommand:
             // ⌘E 仅命令页、选中命令条目时生效；其余场景放行给输入框（spec 16.2、16.3）
@@ -367,19 +391,21 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             if model.isScheduleCard, panel.firstResponder is NSTextView { return false }
             handleBackFromResult()
             return true
-        case .cycleGroup where model.isScheduleCard:
+        case .cycleGroup where model.isScheduleCard, .cycleGroupBackward where model.isScheduleCard:
             // 日程确认卡：⇥ 切换日程 / 待办；已写入后不可改
             guard model.scheduleSaved == nil, !model.scheduleBusy else { return true }
             onToggleScheduleKind()
             return true
-        case .cycleGroup:
+        case .cycleGroup, .cycleGroupBackward:
             if model.commandsEnabled {
                 guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand else { return false }
+                // 搜索框里 ⇥ / ⇧⇥ 只管前后切页；进参数框用 ↩（spec 16.3）
+                model.cycleGroup(step: command == .cycleGroup ? 1 : -1)
             } else {
-                // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）
+                // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）；⇧⇥ 与 ⇥ 相同
                 guard model.mode == .prompts, model.phase == .choosing, model.hasGroups else { return false }
+                model.cycleGroup()
             }
-            model.cycleGroup()
             return true
         case .cycleCategory(let delta):
             if model.commandsEnabled {
