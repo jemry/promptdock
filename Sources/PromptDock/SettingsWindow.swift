@@ -600,7 +600,7 @@ struct SettingsView: View {
             HStack(spacing: 12) {
                 HStack(spacing: 3) {
                     topTabButton(.general, label: "⚙️ 通用与存储")
-                    topTabButton(.providers, label: "🔌 模型服务 (localhost/GLM)")
+                    topTabButton(.providers, label: "🔌 模型服务")
                     if model.savedCommandsEnabled {
                         topTabButton(.commands, label: "⌨️ 终端命令与看板")
                     }
