@@ -376,7 +376,8 @@ final class PanelModel {
 
     /// ⇥ 在四大顶层工作域间循环切换
     /// ⇥：命令功能关闭时切到下一个分组（spec 8.1）；开启时在顶层页间循环，动作面板带选区时不切（spec 16.3）。
-    func cycleGroup() {
+    /// ⇥ / ⇧⇥：关闭命令功能时只向前切分组（⇧⇥ 与 ⇥ 相同，与引入前一致）；开启时在顶层页之间前后切换。
+    func cycleGroup(step: Int = 1) {
         guard commandsEnabled else {
             guard let index = groupTabs.firstIndex(of: activeGroup) else { return }
             selectGroup(groupTabs[(index + 1) % groupTabs.count])
@@ -385,7 +386,7 @@ final class PanelModel {
         if case .actions(let selection) = mode, !selection.isEmpty { return }
         let all = Self.visibleDomains
         let idx = all.firstIndex(of: domain) ?? 0
-        switchDomain(all[(idx + 1) % all.count])
+        switchDomain(all[((idx + step) % all.count + all.count) % all.count])
     }
 
     /// [ / ] 在当前工作域的第二层分类胶囊间循环切换

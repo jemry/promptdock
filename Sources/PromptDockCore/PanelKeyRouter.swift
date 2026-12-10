@@ -6,10 +6,8 @@ public enum PanelCommand: Sendable, Equatable {
     case openSettings
     /// ⇥ Tab 切到下一个分组（2026-12-03）；是否生效由面板按模式与阶段判断。
     case cycleGroup
-    /// ⇧⇥：命令参数框里向前移动；其余场景与 ⇥ 相同（spec 16.3）。
+    /// ⇧⇥：命令参数框里向前移动；开启命令功能时切到上一个页签；关闭时与 ⇥ 相同（spec 16.3）。
     case cycleGroupBackward
-    /// ⌘↓：光标跳到第一个命令参数框；不适用时与 ↓ 相同（spec 16.3）。
-    case focusParams
     /// [ / ] 切换分类：-1 上一个、+1 下一个（「全部」参与循环）。
     case cycleCategory(Int)
     /// ⌘D 收藏 / 取消收藏当前选中条目（2026-12-03）。
@@ -48,7 +46,7 @@ public enum PanelKeyRouter {
         }
         switch keyCode {
         case 126: return .moveUp
-        case 125: return commandKey ? .focusParams : .moveDown
+        case 125: return .moveDown
         case 36, 76: return commandKey ? .copy : (shiftKey ? .shiftPaste : .paste)   // Return / 小键盘 Enter
         case 53: return .close
         case 123: return .back                             // ←：动作结果页返回列表，其余场景放行

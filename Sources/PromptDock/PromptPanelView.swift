@@ -713,7 +713,7 @@ struct PromptPanelView: View {
                 if !cmd.params.isEmpty && !cmd.sensitive {
                     Rectangle().fill(GlassTheme.divider).frame(height: 1)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("参数填空（↩ 跳到下一个空参数，填完投递 · ⇥ 切换 · ⌘↓ 进入 · esc 返回搜索）")
+                        Text("参数填空（⇥ 进入 / 切换 · ↩ 跳到下一个空参数，填完投递 · esc 返回搜索）")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(GlassTheme.inkSub)
                         ForEach(cmd.params) { p in
@@ -1723,7 +1723,12 @@ struct PromptPanelView: View {
                             GlassKeyHint(key: "⌘K", label: "AI 生成")
                         }
                     }
-                    if model.commandsEnabled {
+                    if model.commandsEnabled, model.domain == .commands,
+                       let cmd = model.selectedCommand, !cmd.params.isEmpty {
+                        // 选中带参数的命令时 ⇥ 进参数框，切页改用 ⇧⇥（spec 16.3）
+                        GlassKeyHint(key: "⇥", label: "参数")
+                        GlassKeyHint(key: "⇧⇥", label: "切页")
+                    } else if model.commandsEnabled {
                         GlassKeyHint(key: "⇥", label: "切页")
                     } else if model.domain == .prompts && model.hasGroups {
                         GlassKeyHint(key: "⇥", label: "分组")

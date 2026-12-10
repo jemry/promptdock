@@ -42,9 +42,9 @@ import Testing
         #expect(CommandParamFill.adjacent(params: [], current: nil, step: 1) == nil)
     }
 
-    @Test func routerMapsCommandDownAndShiftTab() {
-        #expect(PanelKeyRouter.command(keyCode: 125, commandKey: true, hasMarkedText: false) == .focusParams)
-        #expect(PanelKeyRouter.command(keyCode: 125, commandKey: false, hasMarkedText: false) == .moveDown)
+    @Test func routerMapsShiftTabAndKeepsCommandDownAsMoveDown() {
+        // ⌘↓ 不再单独映射（2026-12-10 用户决定去掉），与 ↓ 相同
+        #expect(PanelKeyRouter.command(keyCode: 125, commandKey: true, hasMarkedText: false) == .moveDown)
         #expect(PanelKeyRouter.command(keyCode: 48, commandKey: false, shiftKey: true, hasMarkedText: false) == .cycleGroupBackward)
         #expect(PanelKeyRouter.command(keyCode: 48, commandKey: false, shiftKey: false, hasMarkedText: false) == .cycleGroup)
     }
