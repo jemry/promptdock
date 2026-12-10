@@ -222,6 +222,21 @@ final class SettingsModel {
         promptSelection = row.id
     }
 
+    /// 配置里是否已有日程动作（含未保存的新增行）。
+    var hasScheduleAction: Bool {
+        prompts.contains { $0.form.type == .action && $0.form.output == .schedule }
+    }
+
+    /// 老配置没有日程动作时，加入示例中的「加入日程」（spec 9.9）；与其他修改一样按「保存全局配置」后写入。
+    func addDefaultScheduleAction() {
+        guard !hasScheduleAction else { return }
+        var id = "add-schedule"
+        var n = 2
+        while prompts.contains(where: { $0.form.id == id }) { id = "add-schedule-\(n)"; n += 1 }
+        prompts.append(PromptRow(form: PromptForm(PromptLibrary.defaultScheduleAction(id: id)), isNew: true))
+        show("已添加「加入日程」动作，点右下角「保存全局配置」后生效", error: false)
+    }
+
     func removeSelectedPrompt() {
         guard let i = promptIndex else { return }
         prompts.remove(at: i)
@@ -940,6 +955,15 @@ private struct GeneralTab: View {
 
                 sectionHeader("日程")
                 SettingsWhiteCard {
+                    if !model.hasScheduleAction {
+                        // v0.6.0 之前的老配置没有日程动作（示例配置只在首次启动复制），spec 9.9
+                        cardRow(title: "还没有日程动作", subtitle: "日程功能需要一个「加入日程」动作；添加后点「保存全局配置」生效") {
+                            GlassActionButton(title: "＋ 添加日程动作", primary: true) {
+                                model.addDefaultScheduleAction()
+                            }
+                        }
+                        cardDivider
+                    }
                     cardRow(title: "默认日历", subtitle: "需与「日历」应用里的名字一致，找不到时用系统默认") {
                         TextField("留空用系统默认日历", text: $model.general.scheduleCalendar)
                             .textFieldStyle(.roundedBorder).font(.system(size: 12)).frame(width: 200)

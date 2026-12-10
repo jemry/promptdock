@@ -1512,11 +1512,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 菜单「新建日程…」与 promptdock://schedule：打开动作面板并预选第一个日程动作。
     /// 没有文字时进入输入模式，用户输入后 ↩ 执行。
     private func showScheduleEntry(text: String) async {
-        guard let prompt = state.library.prompts.first(where: { $0.type == .action && $0.output == .schedule }) else {
-            showExternalNotice("配置里没有日程动作：给一个 action 条目加上 output: schedule（见 spec 9.9）")
+        if let prompt = state.library.prompts.first(where: { $0.type == .action && $0.output == .schedule }) {
+            await showActionPanel(with: text, run: prompt.id)
             return
         }
-        await showActionPanel(with: text, run: prompt.id)
+        // 老配置没有日程动作（示例配置只在首次启动复制）：确认后一键添加，不自动迁移（spec 9.9）
+        NSApp.activate()
+        let alert = NSAlert()
+        alert.messageText = "还没有日程动作"
+        alert.informativeText = "日程功能需要一个「加入日程」动作。要把它添加到配置里吗？写入前原文件会备份为 prompts.yaml.bak。"
+        alert.addButton(withTitle: "添加")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        var addedID: String?
+        let failure = modifyLibraryFromPanel { current in
+            guard let (library, id) = current.addingDefaultScheduleAction() else {
+                return .failure("配置里已经有日程动作，请重新打开「新建日程…」")
+            }
+            addedID = id
+            return .success(library)
+        }
+        guard failure == nil, let addedID else {
+            showExternalNotice(failure ?? "添加日程动作失败")
+            return
+        }
+        Log.info("已添加日程动作：\(addedID)")
+        await showActionPanel(with: text, run: addedID)
     }
 
     @objc private func menuNewSchedule() {
