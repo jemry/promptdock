@@ -22,12 +22,8 @@ public enum CommandAIService {
     }
 
     public static func parseSuggestedCandidates(rawOutput: String, query: String) throws -> [CommandItem] {
-        var text = rawOutput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let fenceStart = text.range(of: "["), let fenceEnd = text.range(of: "]", options: .backwards), fenceEnd.lowerBound > fenceStart.lowerBound {
-            text = String(text[fenceStart.lowerBound...fenceEnd.lowerBound])
-        }
-        guard let data = text.data(using: .utf8),
-              let arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+        // 与日程解析同样的容错：跳过泄漏的思考内容和前后说明，取第一个能解析的对象数组
+        guard let arr = LLMJSON.firstArrayOfObjects(in: rawOutput) else {
             throw LLMError("AI 未返回合法的命令 JSON 数组")
         }
         let ts = Int(Date().timeIntervalSince1970)

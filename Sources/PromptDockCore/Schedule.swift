@@ -266,38 +266,9 @@ public enum ScheduleDraftParser {
         return draft
     }
 
-    /// 取第一个能解析的 JSON 对象。思考内容泄漏时（qwen 会输出「JSON </think> JSON」）只看 </think> 之后；
-    /// 按括号配对（跳过字符串里的括号）逐个尝试，前后的说明文字、代码块标记都忽略。
+    /// 取第一个能解析的 JSON 对象（实现见 `LLMJSON`）。
     static func firstJSONObject(in raw: String) -> [String: Any]? {
-        var text = Substring(raw)
-        if let end = raw.range(of: "</think>", options: .backwards) { text = raw[end.upperBound...] }
-        let chars = Array(text)
-        var i = 0
-        while i < chars.count {
-            guard chars[i] == "{" else { i += 1; continue }
-            var depth = 0, inString = false, escaped = false, j = i
-            while j < chars.count {
-                let c = chars[j]
-                if inString {
-                    if escaped { escaped = false } else if c == "\\" { escaped = true } else if c == "\"" { inString = false }
-                } else if c == "\"" {
-                    inString = true
-                } else if c == "{" {
-                    depth += 1
-                } else if c == "}" {
-                    depth -= 1
-                    if depth == 0 { break }
-                }
-                j += 1
-            }
-            guard j < chars.count else { return nil }
-            if let data = String(chars[i...j]).data(using: .utf8),
-               let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
-                return dict
-            }
-            i += 1
-        }
-        return nil
+        LLMJSON.firstObject(in: raw)
     }
 
     struct ParsedDate { var date: Date; var hasTime: Bool }
