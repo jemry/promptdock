@@ -1,13 +1,14 @@
 import AppKit
 import SwiftUI
+import PromptDockCore
 
 // MARK: - 全局浅色毛玻璃视觉令牌（对齐 macos-frosted-glass-ui 规范）
 
 enum GlassTheme {
-    /// 主强调翠绿 #169460
-    static let emerald = Color(red: 0.086, green: 0.580, blue: 0.376)
-    /// 深翠绿文字态 #12734b
-    static let emeraldDark = Color(red: 0.071, green: 0.451, blue: 0.294)
+    /// 主题色：低饱和深松绿 #3F7D5B（与 main 一致，克制、不荧光，适配毛玻璃背景）
+    static let emerald = Color(red: 63 / 255, green: 125 / 255, blue: 91 / 255)
+    /// 深松绿文字态 #2F5E44
+    static let emeraldDark = Color(red: 47 / 255, green: 94 / 255, blue: 68 / 255)
     /// 主墨色标题 #1d1d1f
     static let ink = Color(red: 0.114, green: 0.114, blue: 0.122)
     /// 次要说明墨色 rgba(60, 60, 67, 0.62)
@@ -19,30 +20,17 @@ enum GlassTheme {
     /// 管理后台左侧列表冷灰底 #eef0f4
     static let sidebarBg = Color(red: 0.933, green: 0.941, blue: 0.957)
 
-    static let nsEmerald = NSColor(srgbRed: 0.086, green: 0.580, blue: 0.376, alpha: 1)
+    static let nsEmerald = NSColor(srgbRed: 63 / 255, green: 125 / 255, blue: 91 / 255, alpha: 1)
 
-    /// 语义分类圆点色板（7.5pt 实心圆点）
+    /// 分类圆点色：按分类名稳定散列取色（Core 的 `CategoryColors`），不按名字写死颜色表；
+    /// 只有「服务器与凭据」组固定用警示红。
     static func dotColor(for category: String) -> Color {
         let c = category.trimmingCharacters(in: .whitespacesAndNewlines)
-        if c.contains("服务器") || c.contains("凭据") || c.contains("密码") {
-            return Color(red: 0.882, green: 0.114, blue: 0.282) // #e11d48 玫红警示
+        if c == PromptGroups.credentialsGroupName {
+            return Color(red: 0.882, green: 0.114, blue: 0.282) // #e11d48
         }
-        if c.contains("网络") || c.contains("排障") {
-            return Color(red: 0.898, green: 0.282, blue: 0.302) // #e5484d 珊瑚红
-        }
-        if c.contains("AI") || c.contains("动作") || c.contains("翻译") || c.contains("解释") {
-            return Color(red: 0.557, green: 0.306, blue: 0.776) // #8e4ec6 紫罗兰
-        }
-        if c.contains("脚本") || c.contains("代码") || c.contains("开发") {
-            return Color(red: 0.149, green: 0.502, blue: 0.922) // #2680eb 晴空蓝
-        }
-        if c.contains("平台") || c.contains("CLI") || c.contains("运维") || c.contains("容器") {
-            return Color(red: 0.851, green: 0.467, blue: 0.024) // #d97706 琥珀橙
-        }
-        if c.contains("收藏") || c.contains("剪藏") || c.contains("笔记") {
-            return Color(red: 0.031, green: 0.569, blue: 0.698) // #0891b2 青蓝
-        }
-        return emerald
+        let rgb = CategoryColors.color(for: c)
+        return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)
     }
 }
 

@@ -75,6 +75,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         panel.onArchiveToNote = { [weak self] in self?.archiveResultToNote() }
         panel.onSaveAICandidate = { [weak self] cmd in self?.saveAICandidate(cmd) }
+        // 动作页的 ⊕：动作字段多（服务、模型、输出方式），在设置页新建
+        panel.onAddAction = { [weak self] in
+            guard let self else { return }
+            self.panel.hide()
+            self.presentSettings(tab: .prompts, promptID: nil)
+            self.settingsWindow.currentModel?.addPrompt(type: .action)
+        }
         panel.onQuickAddCommand = { [weak self] title, cmd, kw in
             guard let self else { return "保存失败" }
             return self.quickAddCommandFromPanel(title: title, cmd: cmd, keywordsRaw: kw)

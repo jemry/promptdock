@@ -63,6 +63,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     /// 📑 存入笔记（结果页 footer），由 AppDelegate 按 clipArchive 配置写盘。
     var onArchiveToNote: () -> Void = {}
     var onSaveAICandidate: (CommandItem) -> Void = { _ in }
+    var onAddAction: () -> Void = {}
     var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
     /// 终端命令开关（spec 16.1），由 AppDelegate 在配置加载后设置，每次 show 时传给模型。
     var commandsEnabled = false
@@ -148,6 +149,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             onConfirmCapture: { [weak self] capture in self?.confirmCapture(capture) },
             onArchiveToNote: { [weak self] in self?.onArchiveToNote() },
             onSaveAICandidate: { [weak self] cmd in self?.onSaveAICandidate(cmd) },
+            onAddAction: { [weak self] in self?.onAddAction() },
             onQuickAddCommand: { [weak self] t, c, kw in self?.onQuickAddCommand(t, c, kw) },
             onToggleScheduleKind: { [weak self] in self?.onToggleScheduleKind() },
             onConfirmSchedule: { [weak self] in self?.onCommand(.paste) },

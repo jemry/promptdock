@@ -29,6 +29,7 @@ struct PromptPanelView: View {
     var onConfirmCapture: (ExternalCapture) -> Void = { _ in }
     var onArchiveToNote: () -> Void = {}
     var onSaveAICandidate: (CommandItem) -> Void = { _ in }
+    var onAddAction: () -> Void = {}
     var onQuickAddCommand: (String, String, String) -> String? = { _, _, _ in nil }
     var onToggleScheduleKind: () -> Void = {}
     var onConfirmSchedule: () -> Void = {}
@@ -115,6 +116,23 @@ struct PromptPanelView: View {
             searchFocused = true
         }
         .onAppear { searchFocused = true }
+        // 打开表单时标题框获得焦点，关闭后回到搜索框（与 main 一致）；关闭时清空输入，下次打开是全新状态
+        .onChange(of: model.addingPrompt) {
+            model.keywordRequest += 1; model.generatingKeywords = false; formFocusChanged()
+            if !model.addingPrompt && model.editingPrompt == nil { model.clearFormState() }
+        }
+        .onChange(of: model.editingPrompt) {
+            model.keywordRequest += 1; model.generatingKeywords = false; formFocusChanged()
+            if model.editingPrompt == nil && !model.addingPrompt { model.clearFormState() }
+        }
+    }
+
+    private func formFocusChanged() {
+        if model.isFormActive {
+            addTitleFocused = true
+        } else {
+            searchFocused = true
+        }
     }
 
     // MARK: - 1. 顶部 22pt 无框大字搜索栏
@@ -758,7 +776,8 @@ struct PromptPanelView: View {
                         }
                     }
 
-                    if let url = openableURL {
+                    // 凭据处于遮罩状态时不提供打开网页，避免绕过遮罩
+                    if let url = openableURL, !(cmd.sensitive && !model.revealSensitiveInPanel) {
                         GlassActionButton(title: "🌐 打开网页") {
                             NSWorkspace.shared.open(url)
                         }
@@ -1090,6 +1109,7 @@ struct PromptPanelView: View {
                         Text(outText)
                             .font(.system(size: 14))
                             .foregroundStyle(GlassTheme.ink)
+                            .textSelection(.enabled)
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                             .background(Color.white.opacity(0.68), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -1602,6 +1622,34 @@ struct PromptPanelView: View {
 
     // MARK: - 9. 底部极简快捷键徽章栏
 
+    /// 结果阶段的按键提示（与 main 的 footerHints 一致，spec 9.x）。
+    private var resultKeyHints: some View {
+        Text(resultKeyHintText)
+            .font(.system(size: 11))
+            .foregroundStyle(GlassTheme.inkSub)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var resultKeyHintText: String {
+        switch model.phase {
+        case .choosing: return ""
+        case .running: return "esc 取消"
+        case .failed: return "↩ 重试   esc 关闭"
+        case .done:
+            switch model.activeOutputMode {
+            case .replace: return "↩ 替换原文   ⌘↩ 复制   esc 关闭"
+            case .copy, .copyRaw: return "已复制到剪贴板   esc 关闭"
+            case .obsidianClip: return "esc 关闭"
+            case .show: return "↩ 复制   esc 关闭"
+            case .schedule:
+                return model.scheduleSaved == nil
+                    ? "↩ 写入   ⇥ 日程/待办   ← 返回   esc 关闭"
+                    : "⌘Z 撤销   ↩ 关闭   esc 关闭"
+            }
+        }
+    }
+
     private var footerBar: some View {
         HStack(spacing: 10) {
             Text(footerCountLabel)
@@ -1612,30 +1660,42 @@ struct PromptPanelView: View {
             Spacer()
 
             if showsResult && !isScheduleResult {
+                // 生成中、失败、输出为空时不能存入笔记或收藏（会写入空内容或半截内容）
+                let outputReady = model.phase == .done
+                    && !model.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 GlassActionButton(title: "📑 存入 Obsidian 笔记", primary: true) {
                     onArchiveToNote()
                 }
+                .disabled(!outputReady)
                 favoriteVocabularyButton
+                    .disabled(!outputReady)
                 GlassActionButton(title: "⧉ 复制结果") {
                     PasteService.copy(model.output)
                     model.notice = "✓ 已复制生成结果"
                 }
+                .disabled(!outputReady)
                 phoneticText
                 speechButton(text: model.output, help: model.isSpeaking ? "停止朗读" : "朗读结果")
+                resultKeyHints
+            } else if isScheduleResult {
+                resultKeyHints
             } else if !model.isFormActive {
-                // ⊕ 只在提示词页与命令页出现；动作页不提供（关闭命令功能时不能露出「新增命令」）
-                if model.domain == .prompts || (model.domain == .commands && model.commandsEnabled) {
+                // ⊕ 按页区分：提示词页新增提示词，命令页新增命令（仅功能开启时），动作页新增动作（去设置页）
+                if model.domain != .commands || model.commandsEnabled {
                     Button {
-                        if model.domain == .prompts {
+                        switch model.domain {
+                        case .prompts:
                             model.clearFormState()
                             model.addingPrompt = true
-                        } else {
+                        case .commands:
                             model.showQuickAddCommand.toggle()
+                        case .actions:
+                            onAddAction()
                         }
                     } label: {
                         HStack(spacing: 3) {
                             Image(systemName: "plus.circle")
-                            Text(model.domain == .prompts ? "新增提示词" : "新增命令")
+                            Text(model.domain == .prompts ? "新增提示词" : model.domain == .commands ? "新增命令" : "新增动作")
                         }
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(GlassTheme.emeraldDark)
