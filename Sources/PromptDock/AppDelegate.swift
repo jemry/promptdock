@@ -1156,6 +1156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     apiKey: KeychainStore.readAPIKey(provider: target.provider.name),
                     defaultEffort: settings.llm.effort)
                 model.isExplaining = true
+                Log.info("命令解释：\(cmd.id) 请求 \(target.provider.name)，发送 \(user.count) 字")
                 actionTask = Task { [weak self] in
                     var output = ""
                     do {
