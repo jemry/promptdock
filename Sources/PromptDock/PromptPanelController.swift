@@ -399,12 +399,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         case .cycleGroup, .cycleGroupBackward:
             if model.commandsEnabled {
                 guard model.phase == .choosing, !model.isEditingCommandParam, !model.showQuickAddCommand else { return false }
-                // 命令页选中带参数的命令时，⇥ 进入第一个参数框；⇧⇥ 总是切到上一个页签（spec 16.3）
-                if command == .cycleGroup, model.domain == .commands, let cmd = model.selectedCommand,
-                   let first = CommandParamFill.adjacent(params: cmd.params, current: nil, step: 1) {
-                    model.focusParam(first)
-                    return true
-                }
+                // 搜索框里 ⇥ / ⇧⇥ 只管前后切页；进参数框用 ↩（spec 16.3）
                 model.cycleGroup(step: command == .cycleGroup ? 1 : -1)
             } else {
                 // ⇥ 分组循环：仅提示词面板、选择阶段、存在分组条目时生效（spec 8.1）；⇧⇥ 与 ⇥ 相同

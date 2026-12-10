@@ -20,8 +20,12 @@ import Testing
         #expect(CommandParamFill.returnTarget(params: params, values: ["user": "  "], editing: nil) == "user")
     }
 
-    @Test func returnDeliversWhenOnlyDefaultedParamsRemain() {
-        #expect(CommandParamFill.returnTarget(params: params, values: ["user": "me", "port": "22"], editing: nil) == nil)
+    @Test func returnFromSearchEntersFirstFieldWhenNothingIsEmpty() {
+        // 都有值或默认值：先进第一个参数框（可改默认值），再按 ↩ 才投递
+        #expect(CommandParamFill.returnTarget(params: params, values: ["user": "me", "port": "22"], editing: nil) == "user")
+        #expect(CommandParamFill.returnTarget(params: [CommandParam(name: "port", defaultValue: "8080")], values: [:], editing: nil) == "port")
+        #expect(CommandParamFill.returnTarget(params: [CommandParam(name: "port", defaultValue: "8080")], values: [:], editing: "port") == nil)
+        // 没有参数：直接投递
         #expect(CommandParamFill.returnTarget(params: [], values: [:], editing: nil) == nil)
     }
 
