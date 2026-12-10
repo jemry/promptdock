@@ -66,6 +66,21 @@ final class PanelModel {
     var isExplaining = false
     var commandParamValues: [String: String] = [:]
     var isEditingCommandParam = false
+    /// 光标所在的参数框（由视图的焦点同步过来）；nil 表示不在参数框里。
+    var editingParamName: String?
+    /// 让视图把光标移到指定参数框：改 target 后递增 token（spec 16.3「参数填写」）。
+    private(set) var paramFocusTarget: String?
+    private(set) var paramFocusToken = 0
+
+    func focusParam(_ name: String) {
+        paramFocusTarget = name
+        paramFocusToken += 1
+    }
+
+    /// 光标回到搜索框。
+    func focusSearch() {
+        focusRequest += 1
+    }
     var revealSensitiveInPanel = false
 
     private(set) var commandSubcategories: [(name: String, count: Int)] = []

@@ -619,6 +619,10 @@ struct PromptPanelView: View {
         }
         .onChange(of: focusedParamName) {
             model.isEditingCommandParam = (focusedParamName != nil)
+            model.editingParamName = focusedParamName
+        }
+        .onChange(of: model.paramFocusToken) {
+            focusedParamName = model.paramFocusTarget
         }
     }
 
@@ -709,7 +713,7 @@ struct PromptPanelView: View {
                 if !cmd.params.isEmpty && !cmd.sensitive {
                     Rectangle().fill(GlassTheme.divider).frame(height: 1)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("参数填空（修改后按 ↩ 直接代入投递）")
+                        Text("参数填空（↩ 跳到下一个空参数，填完投递 · ⇥ 切换 · ⌘↓ 进入 · esc 返回搜索）")
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(GlassTheme.inkSub)
                         ForEach(cmd.params) { p in
@@ -735,7 +739,7 @@ struct PromptPanelView: View {
                                         .strokeBorder(GlassTheme.emerald.opacity(0.35), lineWidth: 1)
                                 )
                                 .focused($focusedParamName, equals: p.name)
-                                .onSubmit { onActivate(.paste) }
+                                // ↩ 由面板按键监听统一处理（先跳空参数，再投递），这里不再提交
                             }
                         }
                     }
