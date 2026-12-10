@@ -77,6 +77,8 @@ struct FastGlassRowView: View, Equatable {
     let isFavorite: Bool
     let selected: Bool
     let hovered: Bool
+    /// 按住 ⌘ 时前 10 条的行号显示为 ⌘1…⌘0，提示可直选（spec 8.1）。
+    var commandHeld = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.index == rhs.index
@@ -86,6 +88,7 @@ struct FastGlassRowView: View, Equatable {
             && lhs.isFavorite == rhs.isFavorite
             && lhs.selected == rhs.selected
             && lhs.hovered == rhs.hovered
+            && lhs.commandHeld == rhs.commandHeld
     }
 
     var body: some View {
@@ -93,10 +96,11 @@ struct FastGlassRowView: View, Equatable {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     if let index {
-                        Text("\(index)")
-                            .font(.system(size: 12, weight: selected ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(selected ? GlassTheme.emeraldDark : Color.primary.opacity(0.42))
-                            .frame(minWidth: 16, alignment: .leading)
+                        let directKey = commandHeld && index <= 10
+                        Text(directKey ? "⌘\(index % 10)" : "\(index)")
+                            .font(.system(size: 12, weight: selected || directKey ? .semibold : .regular).monospacedDigit())
+                            .foregroundStyle(selected || directKey ? GlassTheme.emeraldDark : Color.primary.opacity(0.42))
+                            .frame(minWidth: commandHeld ? 26 : 16, alignment: .leading)
                     }
                     Circle()
                         .fill(GlassTheme.dotColor(for: category))

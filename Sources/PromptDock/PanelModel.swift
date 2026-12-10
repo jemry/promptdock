@@ -66,6 +66,8 @@ final class PanelModel {
     var isExplaining = false
     var commandParamValues: [String: String] = [:]
     var isEditingCommandParam = false
+    /// 面板有焦点时是否按住了 ⌘（行号显示 ⌘1…⌘0 直选提示）。
+    var commandKeyHeld = false
     /// 光标所在的参数框（由视图的焦点同步过来）；nil 表示不在参数框里。
     var editingParamName: String?
     /// 让视图把光标移到指定参数框：改 target 后递增 token（spec 16.3「参数填写」）。

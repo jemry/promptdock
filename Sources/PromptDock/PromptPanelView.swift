@@ -461,7 +461,8 @@ struct PromptPanelView: View {
                             item.prompt,
                             selected: item.id == selectedID,
                             hovered: model.hoveredID == item.id,
-                            rowIndex: model.rowIndexByID[item.id]
+                            rowIndex: model.rowIndexByID[item.id],
+                            commandHeld: model.commandKeyHeld && model.phase == .choosing
                         )
                         .id(item.id)
                     }
@@ -564,7 +565,7 @@ struct PromptPanelView: View {
         return prompt.category ?? prompt.group ?? "提示词"
     }
 
-    private func rowEntry(_ prompt: Prompt, selected: Bool, hovered: Bool, rowIndex: Int?) -> some View {
+    private func rowEntry(_ prompt: Prompt, selected: Bool, hovered: Bool, rowIndex: Int?, commandHeld: Bool = false) -> some View {
         let isCmd = model.commandsByID[prompt.id] != nil
         let isFav = model.favorites.contains(prompt.id)
         return Button {
@@ -577,7 +578,8 @@ struct PromptPanelView: View {
                 subtitle: rowSubtitle(for: prompt),
                 isFavorite: isFav,
                 selected: selected,
-                hovered: hovered
+                hovered: hovered,
+                commandHeld: commandHeld
             )
             .equatable()
         }

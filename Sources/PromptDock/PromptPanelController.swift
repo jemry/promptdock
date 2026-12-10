@@ -228,6 +228,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     func hide() {
         guard panel.isVisible else { return }
+        model.commandKeyHeld = false
         panel.orderOut(nil)
         removeKeyMonitor()
         removeActivationObserver()
@@ -468,8 +469,15 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     private func installKeyMonitor() {
         removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
+            if event.type == .flagsChanged {
+                // 按住 ⌘ 时行号显示直选提示；只看 ⌘，其余修饰键组合不提示
+                let flags = event.modifierFlags
+                let held = flags.contains(.command) && flags.isDisjoint(with: [.shift, .option, .control])
+                if self.model.commandKeyHeld != held { self.model.commandKeyHeld = held }
+                return event
+            }
             let composing = (self.panel.firstResponder as? NSTextView)?.hasMarkedText() ?? false
             guard let command = PanelKeyRouter.command(
                 keyCode: event.keyCode,
