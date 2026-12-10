@@ -16,7 +16,7 @@ public enum ShellCommandScanner {
         pattern: #"^\s*(?:function\s+)?([A-Za-z0-9_.\-]+)\s*\(\)\s*\{?"#
     )
     private static let sectionRegex = try! NSRegularExpression(
-        pattern: #"^\s*#\s*=+\s*(.+?)\s*=+\s*$"#
+        pattern: #"^\s*#\s*=+\s*([^=\s].*?)\s*=+\s*$"#
     )
     private static let caseBranchRegex = try! NSRegularExpression(
         pattern: #"^\s*([a-zA-Z0-9_\-]+)\)\s*(?:#\s*(.*))?$"#
@@ -67,6 +67,22 @@ public enum ShellCommandScanner {
             let rawRange = NSRange(location: 0, length: nsRaw.length)
             let nsStripped = stripped as NSString
             let stripRange = NSRange(location: 0, length: nsStripped.length)
+
+            // 横幅式分节：分隔线 / 标题 / 分隔线；「End …」横幅表示该节结束
+            if isSeparatorComment(stripped), i + 2 < total,
+               isSeparatorComment(lines[i + 2].trimmingCharacters(in: .whitespaces)) {
+                let middle = lines[i + 1].trimmingCharacters(in: .whitespaces)
+                if middle.hasPrefix("#"), !isSeparatorComment(middle) {
+                    let text = middle.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+                    if !text.isEmpty {
+                        section = text.lowercased().hasPrefix("end ") ? "" : text
+                        pendingComments.removeAll()
+                        sharedGroupComments.removeAll()
+                        i += 3
+                        continue
+                    }
+                }
+            }
 
             if let secM = sectionRegex.firstMatch(in: stripped, range: stripRange) {
                 section = nsStripped.substring(with: secM.range(at: 1)).trimmingCharacters(in: .whitespaces)
@@ -258,7 +274,7 @@ public enum ShellCommandScanner {
                 if idx == 0 && s.hasPrefix("#!") { continue }
                 if s.hasPrefix("#") {
                     let c = s.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
-                    if c.isEmpty || c.allSatisfy({ "=-*".contains($0) }) { continue }
+                    if c.isEmpty || c.allSatisfy({ "=-*".contains($0) }) || isDirectiveComment(c) { continue }
                     let nsC = c as NSString
                     if secretLineRegex.firstMatch(in: c, range: NSRange(location: 0, length: nsC.length)) != nil { continue }
                     headerComments.append(c)
@@ -373,11 +389,27 @@ public enum ShellCommandScanner {
         return out
     }
 
+    /// 只由分隔符组成的注释行，如 `# ==========`。
+    static func isSeparatorComment(_ line: String) -> Bool {
+        guard line.hasPrefix("#") else { return false }
+        let body = line.drop(while: { $0 == "#" }).trimmingCharacters(in: .whitespaces)
+        return body.count >= 3 && body.allSatisfy { "=-".contains($0) }
+    }
+
+    /// 编码声明、编辑器模式行、shellcheck 指令：不是给人看的说明，不能当标题或描述。
+    static func isDirectiveComment(_ text: String) -> Bool {
+        let t = text.lowercased()
+        if t.contains("-*-") { return true }
+        if t.hasPrefix("vim:") || t.hasPrefix("vi:") || t.hasPrefix("ex:") { return true }
+        if t.hasPrefix("shellcheck ") { return true }
+        return t.range(of: #"^(en)?coding[:=]"#, options: .regularExpression) != nil
+    }
+
     private static func cleanCommentTitle(_ comments: [String], fallbackName: String) -> (String, String) {
         var cleaned: [String] = []
         for c in comments {
             let s = c.drop(while: { $0 == "#" || $0 == " " }).trimmingCharacters(in: .whitespaces)
-            if s.isEmpty || s.allSatisfy({ "=-*".contains($0) }) { continue }
+            if s.isEmpty || s.allSatisfy({ "=-*".contains($0) }) || isDirectiveComment(s) { continue }
             let ns = s as NSString
             if secretLineRegex.firstMatch(in: s, range: NSRange(location: 0, length: ns.length)) != nil { continue }
             cleaned.append(s)
@@ -393,10 +425,11 @@ public enum ShellCommandScanner {
                 short = String(short[..<r.lowerBound]).trimmingCharacters(in: .whitespaces)
             }
         }
-        if short.count < 2 || short.count > 28 {
-            short = String(first.prefix(26))
-        }
         let desc = cleaned.prefix(2).joined(separator: "；")
+        // 太短或太长（多半是整段说明，例如 oh-my-zsh 模板注释）就不当标题，硬截断会切在词中间
+        if short.count < 2 || short.count > 28 {
+            return (fallbackName, desc)
+        }
         return (short, desc)
     }
 }

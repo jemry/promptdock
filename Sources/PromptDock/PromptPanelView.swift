@@ -1616,7 +1616,8 @@ struct PromptPanelView: View {
                     if model.domain == .actions {
                         GlassKeyHint(key: "↩", label: "执行")
                     } else {
-                        GlassKeyHint(key: "↩", label: "粘贴")
+                        // 命令页在非终端宿主里 ↩ 只复制（与右栏主按钮一致）
+                        GlassKeyHint(key: "↩", label: model.domain == .commands && !model.hostIsTerminal ? "复制" : "粘贴")
                         GlassKeyHint(key: "⌘↩", label: "复制")
                     }
                     if model.domain == .commands {
