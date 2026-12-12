@@ -68,6 +68,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     /// 终端命令开关（spec 16.1），由 AppDelegate 在配置加载后设置，每次 show 时传给模型。
     var commandsEnabled = false
     var aiGenerateEnabled = false
+    /// ⌥Space 普通打开时的默认顶层页（spec 16.2）；nil = 提示词库。
+    var defaultPage: PanelPage?
     /// 日程确认卡 ⇥ / 类型切换按钮：日程 ↔ 待办（spec 9.9），由 AppDelegate 实现（需要设置与日历列表）。
     var onToggleScheduleKind: () -> Void = {}
     /// 日程确认卡 ⌘Z / 撤销按钮：删除刚写入的一条。
@@ -193,7 +195,8 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                       declaredGroups: declaredGroups, declaredCategories: declaredCategories,
                       commandItems: commandsEnabled ? commandItems : [],
                       initialGroup: commandsEnabled ? initialGroup : nil,
-                      commandsEnabled: commandsEnabled, aiGenerateEnabled: aiGenerateEnabled)
+                      commandsEnabled: commandsEnabled, aiGenerateEnabled: aiGenerateEnabled,
+                      defaultPage: defaultPage)
         position()
         let frontApp = NSWorkspace.shared.frontmostApplication
         let targetHost: NSRunningApplication? = {

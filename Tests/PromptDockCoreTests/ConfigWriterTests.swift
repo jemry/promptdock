@@ -34,6 +34,39 @@ import Testing
         try PromptLibraryParser.parse(text).library.settings
     }
 
+    @Test func 默认页未配置时不落盘() throws {
+        var s = Settings()
+        s.keepHistory = true
+        let updated = try ConfigWriter.replacingSettings(in: "version: 1\nprompts: []\n", with: s)
+        // 快捷键键名 prompt_panel/action_panel 也含 "panel"，按段名精确断言
+        #expect(!updated.contains("\n  panel:"))
+        #expect(!updated.contains("default_page"))
+    }
+
+    @Test func 默认页非法值给警告并回落提示词库() throws {
+        let parsed = try PromptLibraryParser.parse(
+            "version: 1\nsettings:\n  panel:\n    default_page: bogus\nprompts: []\n")
+        #expect(parsed.library.settings.panel.defaultPage == nil)
+        #expect(parsed.warnings.count == 1)
+        #expect(parsed.warnings.first?.message.contains("default_page") == true)
+    }
+
+    @Test func 默认页三个合法值都能解析() throws {
+        for raw in ["commands", "actions", "prompts"] {
+            let parsed = try PromptLibraryParser.parse(
+                "version: 1\nsettings:\n  panel:\n    default_page: \(raw)\nprompts: []\n")
+            #expect(parsed.library.settings.panel.defaultPage?.rawValue == raw)
+            #expect(parsed.warnings.isEmpty)
+        }
+    }
+
+    @Test func 命令功能关闭时终端命令默认页回落提示词库() {
+        #expect(PanelSettings(defaultPage: .commands).resolvedDefaultPage(commandsEnabled: false) == .prompts)
+        #expect(PanelSettings(defaultPage: .commands).resolvedDefaultPage(commandsEnabled: true) == .commands)
+        #expect(PanelSettings(defaultPage: .actions).resolvedDefaultPage(commandsEnabled: false) == .actions)
+        #expect(PanelSettings(defaultPage: nil).resolvedDefaultPage(commandsEnabled: false) == .prompts)
+    }
+
     @Test func 修改默认服务后其余内容不变() throws {
         var s = try settings(of: Self.original)
         s.providers["ollama"] = ProviderConfig(
@@ -61,6 +94,7 @@ import Testing
         s.llm.effort = "high"
         s.network.proxy = ProxySetting(host: "127.0.0.1", port: 7890)
         s.keepHistory = true
+        s.panel.defaultPage = .commands
         let body = try JSONSerialization.data(
             withJSONObject: ["reasoning_effort": "none", "flag": true, "n": 3, "s": "true",
                              "list": [1, "a"], "nested": ["k": false]],

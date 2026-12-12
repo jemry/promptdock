@@ -114,6 +114,15 @@ public enum PromptLibraryParser {
                 }
             }
         }
+        if let panel = dict["panel"] as? [String: Any] {
+            if let v = string(panel["default_page"]) {
+                if let page = PanelPage(rawValue: v) {
+                    settings.panel.defaultPage = page
+                } else {
+                    warnings.append(LoadWarning("settings.panel.default_page「\(v)」无效（可选 commands/actions/prompts），已使用默认值 prompts"))
+                }
+            }
+        }
         if let raw = dict["providers"] {
             if let providers = raw as? [String: Any] {
                 settings.providers = parseProviders(providers, warnings: &warnings)
