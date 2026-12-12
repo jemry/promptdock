@@ -212,6 +212,7 @@ extension CommandOverride {
         if edited.desc != shown.desc { ov.desc = edited.desc }
         if edited.comment != shown.comment { ov.comment = edited.comment }
         if edited.hidden != shown.hidden { ov.hidden = edited.hidden }
+        if edited.sensitive != shown.sensitive { ov.sensitive = edited.sensitive }
         return ov == CommandOverride() ? nil : ov
     }
 }

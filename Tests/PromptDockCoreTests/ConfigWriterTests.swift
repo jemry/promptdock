@@ -60,11 +60,14 @@ import Testing
         }
     }
 
-    @Test func 命令功能关闭时终端命令默认页回落提示词库() {
-        #expect(PanelSettings(defaultPage: .commands).resolvedDefaultPage(commandsEnabled: false) == .prompts)
-        #expect(PanelSettings(defaultPage: .commands).resolvedDefaultPage(commandsEnabled: true) == .commands)
-        #expect(PanelSettings(defaultPage: .actions).resolvedDefaultPage(commandsEnabled: false) == .actions)
+    /// spec 16.2：总开关关闭时 ⌥Space 与引入前一致，默认页配置一律不生效。
+    @Test func 命令功能关闭时默认页一律回落提示词库() {
+        for page in PanelPage.allCases {
+            #expect(PanelSettings(defaultPage: page).resolvedDefaultPage(commandsEnabled: false) == .prompts)
+            #expect(PanelSettings(defaultPage: page).resolvedDefaultPage(commandsEnabled: true) == page)
+        }
         #expect(PanelSettings(defaultPage: nil).resolvedDefaultPage(commandsEnabled: false) == .prompts)
+        #expect(PanelSettings(defaultPage: nil).resolvedDefaultPage(commandsEnabled: true) == .prompts)
     }
 
     @Test func 修改默认服务后其余内容不变() throws {

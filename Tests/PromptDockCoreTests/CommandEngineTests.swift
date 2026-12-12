@@ -260,6 +260,25 @@ import Testing
     }
 
 
+    /// 额外 Shell 文件与 ~/.zshrc 定义同名 alias：按命令文本去重，先扫描的 ~/.zshrc 优先（spec 16.1）。
+    @Test func extraShellFileDuplicateAliasKeepsZshrcEntry() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let zshrc = dir.appendingPathComponent(".zshrc")
+        let extra = dir.appendingPathComponent("aliases.zsh")
+        try "alias gs=\"git status\"\n".write(to: zshrc, atomically: true, encoding: .utf8)
+        try "alias gs=\"git status -sb\"\nalias gl=\"git log\"\n".write(to: extra, atomically: true, encoding: .utf8)
+
+        let auto = ShellCommandScanner.scanZshrc(at: zshrc)
+            + ShellCommandScanner.scanZshrc(at: extra, displayPrefix: "~/.zsh/aliases.zsh")
+        let merged = CommandStore.mergeCatalog(store: CommandStoreData(), autoItems: auto, pinboardItems: [])
+        let gs = merged.filter { $0.cmd == "gs" }
+        #expect(gs.count == 1)
+        #expect(gs.first?.sourceLabel.hasPrefix("~/.zshrc") == true)
+        #expect(merged.contains { $0.cmd == "gl" && $0.sourceLabel.hasPrefix("~/.zsh/aliases.zsh") })
+    }
+
     @Test func customCommandScanPathsParseAndSerializeCleanly() throws {
         let yaml = """
         version: 1

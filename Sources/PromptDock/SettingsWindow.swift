@@ -338,11 +338,23 @@ final class SettingsModel {
     var onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)?
     var isRescanning = false
 
-    func loadCommands(catalog: [CommandItem], store: CommandStoreData) {
+    /// keepDirtyDraft：后台热重扫刷新列表时传 true，正在编辑且未保存的草稿（含刚新增未保存的条目）原样保留，
+    /// 不被重扫冲掉；保存/手动重扫后的刷新仍按磁盘结果重置草稿。
+    func loadCommands(catalog: [CommandItem], store: CommandStoreData, keepDirtyDraft: Bool = false) {
+        let pendingRow: CommandItem? = keepDirtyDraft && commandDraftIsDirty
+            ? selectedCommandIndex.map { commandRows[$0] } : nil
+        let unsavedNewRow: CommandItem? = keepDirtyDraft
+            ? selectedCommandIndex.map { commandRows[$0] }.flatMap { row in
+                row.sourceKind == .custom && !store.custom.contains { $0.id == row.id }
+                    && !catalog.contains { $0.id == row.id } ? row : nil }
+            : nil
         commandRows = catalog
         commandStore = store
-        if commandSelection == nil || !catalog.contains(where: { $0.id == commandSelection }) {
-            commandSelection = catalog.first(where: { !$0.hidden })?.id ?? catalog.first?.id
+        if let row = unsavedNewRow { commandRows.insert(row, at: 0) }
+        if let row = pendingRow, commandRows.contains(where: { $0.id == row.id }) { return }
+        if unsavedNewRow != nil { return }
+        if commandSelection == nil || !commandRows.contains(where: { $0.id == commandSelection }) {
+            commandSelection = commandRows.first(where: { !$0.hidden })?.id ?? commandRows.first?.id
         }
         syncCommandDraft()
     }
@@ -423,7 +435,7 @@ final class SettingsModel {
         let c = commandRows[i]
         return cmdTitle != c.title || (!cmdIsPinboard && cmdText != c.cmd) || cmdCategory != c.category
             || cmdKeywords != c.keywords.joined(separator: " ") || cmdDesc != c.desc
-            || cmdComment != c.comment || cmdHidden != c.hidden
+            || cmdComment != c.comment || cmdHidden != c.hidden || cmdSensitive != c.sensitive
     }
 
     /// 切换条目前自动保存当前草稿（spec 16.7）；保存失败则停留在当前条目。
@@ -480,6 +492,7 @@ final class SettingsModel {
         updated.desc = cmdDesc
         updated.comment = cmdComment
         updated.hidden = cmdHidden
+        updated.sensitive = cmdSensitive
         // quickTokens/params 随新文本重建（与条目初始化同一通道）
         updated.params = updated.sensitive ? [] : CommandParameterParser.extract(from: updated.cmd)
         updated.quickTokens = QuickTokenExtractor.extract(
@@ -815,19 +828,22 @@ private struct GeneralTab: View {
                             .font(.system(size: 12))
                     }
                     cardDivider
-                    cardRow(
-                        title: "打开时默认页",
-                        subtitle: "⌥Space 普通打开时所在的顶层页；⌥C 与划词动作等显式入口不受影响"
-                    ) {
-                        Picker("", selection: $model.general.panelDefaultPage) {
-                            Text("终端命令").tag(PanelPage.commands)
-                            Text("划词动作").tag(PanelPage.actions)
-                            Text("提示词库").tag(PanelPage.prompts)
+                    // 顶层页只在终端命令开启时存在（spec 16.2/16.3），关闭时不显示也不生效
+                    if model.general.commandsEnabled {
+                        cardRow(
+                            title: "打开时默认页",
+                            subtitle: "⌥Space 普通打开时所在的顶层页；⌥C 与划词动作等显式入口不受影响"
+                        ) {
+                            Picker("", selection: $model.general.panelDefaultPage) {
+                                Text("终端命令").tag(PanelPage.commands)
+                                Text("划词动作").tag(PanelPage.actions)
+                                Text("提示词库").tag(PanelPage.prompts)
+                            }
+                            .labelsHidden()
+                            .frame(width: 120)
                         }
-                        .labelsHidden()
-                        .frame(width: 120)
+                        cardDivider
                     }
-                    cardDivider
                     cardRow(
                         title: "粘贴后恢复原剪贴板",
                         subtitle: "粘贴完成后按设定的延迟恢复原剪贴板内容"
@@ -1555,11 +1571,15 @@ private struct CommandsTab: View {
 
                 Spacer()
 
-                let extraCount = model.general.extraShellFiles.split(separator: ",").count
-                    + model.general.extraScriptDirs.split(separator: ",").count
-                GlassActionButton(title: extraCount > 0 ? "⚙ 自定义路径 (\(extraCount))" : "⚙ 自定义路径") {
+                // 顶栏单行不折行，窗口最小宽度 880 下放不下文字按钮，只显示图标与路径数，说明放在悬停提示里
+                let pathSeparators = ",，;；\n"
+                let extraCount = (model.general.extraShellFiles + "," + model.general.extraScriptDirs)
+                    .split(whereSeparator: { pathSeparators.contains($0) })
+                    .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+                GlassActionButton(title: extraCount > 0 ? "⚙ \(extraCount)" : "⚙") {
                     model.showCustomScanPaths.toggle()
                 }
+                .help("自定义扫描路径：额外的 Shell 配置文件与脚本目录")
                 let visibleCount = model.commandRows.filter { !$0.hidden }.count
                 GlassActionButton(title: "↻ 立即重扫 (\(visibleCount)条)") {
                     model.rescanAndSyncCommands()
@@ -1767,6 +1787,11 @@ private struct CommandDetailPane: View {
                         SettingsPillBadge(text: "来源：\(model.cmdSourceLabel)（自动扫描项 · 修改仅写覆盖层不碰原文件）", tone: .neutral)
                     }
                     Spacer()
+                    // 人工标记/解除敏感（spec 16.5）：自动扫描项写覆盖层 sensitive，自定义项写条目本身
+                    Toggle("🔒 敏感", isOn: $model.cmdSensitive)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 12))
+                        .help("标记后：参数剥离、内容遮罩、不发送给模型、内容不参与搜索")
                     Toggle("👁 在面板中隐藏", isOn: $model.cmdHidden)
                         .toggleStyle(.checkbox)
                         .font(.system(size: 12))

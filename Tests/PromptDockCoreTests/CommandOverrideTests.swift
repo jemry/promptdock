@@ -57,6 +57,21 @@ import Foundation
         #expect(ov?.title == "改个标题")
     }
 
+    @Test func 设置页切换敏感写入覆盖层() throws {
+        let shown = item(.pinboard, cmd: "real")
+        var edited = shown
+        edited.sensitive = true
+        #expect(CommandOverride.updated(nil, from: shown, to: edited)?.sensitive == true)
+        // 解除自动判定的敏感：显式写 false
+        var autoSensitive = shown
+        autoSensitive.sensitive = true
+        var unmarked = autoSensitive
+        unmarked.sensitive = false
+        #expect(CommandOverride.updated(nil, from: autoSensitive, to: unmarked)?.sensitive == false)
+        // 没改敏感就不写
+        #expect(CommandOverride.updated(nil, from: shown, to: shown) == nil)
+    }
+
     @Test func 旧配置没有敏感字段时解码为空() throws {
         let ov = try JSONDecoder().decode(CommandOverride.self, from: Data(#"{"title":"x"}"#.utf8))
         #expect(ov.sensitive == nil)

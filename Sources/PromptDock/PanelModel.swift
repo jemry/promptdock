@@ -14,7 +14,7 @@ enum PaletteDomain: String, CaseIterable, Equatable {
     case actions
     case prompts
 
-    /// Core 的 PanelPage 与本类型同 raw value（spec 16.2）。
+    /// Core 的 PanelPage 与本类型同 raw value（spec 16.3）。
     init(page: PanelPage) {
         self = PaletteDomain(rawValue: page.rawValue) ?? .prompts
     }
@@ -512,7 +512,7 @@ final class PanelModel {
                     self.activeCategory = nil
                 }
             } else {
-                // 普通打开（spec 16.2）：落在设置指定的默认页，未配置或不可用时回落提示词库
+                // 普通打开（spec 16.3）：落在设置指定的默认页，未配置或不可用时回落提示词库
                 let landing = PaletteDomain(page: PanelSettings(defaultPage: defaultPage).resolvedDefaultPage(commandsEnabled: commandsEnabled))
                 self.domain = landing
                 switch landing {

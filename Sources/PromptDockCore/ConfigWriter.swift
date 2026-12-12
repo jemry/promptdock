@@ -197,7 +197,7 @@ public enum ConfigWriter {
             if s.clipArchive.split != .topic { ca.append(("split", str(s.clipArchive.split.rawValue))) }
             if !ca.isEmpty { pairs.append(("clip_archive", map(ca))) }
         }
-        // 面板行为（spec 16.2）：只写非默认值
+        // 面板行为（spec 16.3）：只写非默认值
         if let page = s.panel.defaultPage {
             pairs.append(("panel", map([("default_page", str(page.rawValue))])))
         }

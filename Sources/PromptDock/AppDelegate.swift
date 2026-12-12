@@ -1072,7 +1072,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 自动热重扫监听：commands.yaml、~/.zshrc、脚本目录及用户自定义扫描路径发生变化时 0.3s 防抖重扫。
+    /// 自动热重扫监听：~/.zshrc、脚本目录及用户自定义扫描路径发生变化时 0.3s 防抖重扫。
+    /// commands.yaml 在配置目录里，已由配置文件监听（watcher）触发 reload 时一并重扫，这里不重复监听，
+    /// 否则保存 prompts.yaml、写 .bak 都会触发命令重扫并刷新设置页。
+    /// 只监听当前存在的路径；每次装配完成都重新检查，之后新建的文件或目录在下次重扫（配置变化、手动重扫）时补上监听。
+    /// 脚本目录只感知文件增删改名，脚本内容（头注释标题）变化需要手动「立即重扫」。
     private func armCommandWatchersIfNeeded() {
         let s = commandSettings
         guard s.enabled else {
@@ -1083,7 +1087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        var singleTargets: [URL] = [Paths.commandsFile]
+        var singleTargets: [URL] = []
         if s.scanZshrc {
             singleTargets.append(Paths.zshrcFile)
             for raw in s.extraShellFiles {
@@ -1097,22 +1101,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 singleTargets.append(URL(fileURLWithPath: (raw as NSString).expandingTildeInPath, isDirectory: true))
             }
         }
-        let key = singleTargets.map(\.path).joined(separator: "|")
+        let existing = singleTargets.filter { FileManager.default.fileExists(atPath: $0.path) }
+        let key = existing.map(\.path).joined(separator: "|")
         guard key != watchedCommandKey else { return }
         watchedCommandKey = key
         commandWatchers.forEach { $0.cancel() }
-        commandWatchers = singleTargets
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-            .map { target in
-                FileWatcher(file: target, watchParentDir: target == Paths.commandsFile) { [weak self] in
+        commandWatchers = existing.map { target in
+            // 不监听父目录：~/.zshrc 的父目录是家目录，任何文件变化都会触发重扫
+            FileWatcher(file: target, watchParentDir: false) { [weak self] in
+                guard let self else { return }
+                Log.info("检测到命令源变更（\(target.lastPathComponent)），自动热重扫")
+                self.reloadCommandCatalog { [weak self] in
                     guard let self else { return }
-                    Log.info("检测到命令源变更（\(target.lastPathComponent)），自动热重扫")
-                    self.reloadCommandCatalog { [weak self] in
-                        guard let self else { return }
-                        self.settingsWindow.currentModel?.loadCommands(catalog: self.fullCommandCatalog, store: self.commandStoreData)
-                    }
+                    self.settingsWindow.currentModel?.loadCommands(
+                        catalog: self.fullCommandCatalog, store: self.commandStoreData, keepDirtyDraft: true)
                 }
             }
+        }
     }
 
     /// 命令条目投递：终端宿主 ↩ 粘贴上屏（剥离换行绝不执行）、非终端 ↩ 复制、⇧↩ 强制送终端、⌘↩ 仅复制。

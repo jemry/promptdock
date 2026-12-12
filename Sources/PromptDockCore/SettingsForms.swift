@@ -80,7 +80,7 @@ public struct GeneralForm: Sendable, Equatable {
     public var actionPanel: String
     public var commandPanel: String
     public var smartDispatch: Bool
-    /// ⌥Space 普通打开时落在的顶层页（spec 16.2）；prompts = 历史默认。
+    /// ⌥Space 普通打开时落在的顶层页（spec 16.3）；prompts = 历史默认。
     public var panelDefaultPage: PanelPage
     public var restoreClipboard: Bool
     public var restoreDelayMs: Int
