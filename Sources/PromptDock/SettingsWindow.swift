@@ -816,6 +816,19 @@ private struct GeneralTab: View {
                     }
                     cardDivider
                     cardRow(
+                        title: "打开时默认页",
+                        subtitle: "⌥Space 普通打开时所在的顶层页；⌥C 与划词动作等显式入口不受影响"
+                    ) {
+                        Picker("", selection: $model.general.panelDefaultPage) {
+                            Text("终端命令").tag(PanelPage.commands)
+                            Text("划词动作").tag(PanelPage.actions)
+                            Text("提示词库").tag(PanelPage.prompts)
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+                    cardDivider
+                    cardRow(
                         title: "粘贴后恢复原剪贴板",
                         subtitle: "粘贴完成后按设定的延迟恢复原剪贴板内容"
                     ) {

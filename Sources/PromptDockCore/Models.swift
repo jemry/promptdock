@@ -239,6 +239,30 @@ public struct ClipArchiveSettings: Sendable, Equatable {
     }
 }
 
+/// 面板顶层页（spec 16.2），与 App 层 PaletteDomain 一一对应。
+public enum PanelPage: String, Sendable, Equatable, CaseIterable {
+    case commands
+    case actions
+    case prompts
+}
+
+public struct PanelSettings: Sendable, Equatable {
+    /// ⌥Space 普通打开时落在的顶层页；nil = 提示词库（历史默认）。
+    /// 显式入口（⌥C、promptdock://actions、智能分流带选区）不受影响；
+    /// 选 commands 但终端命令功能关闭时回落 prompts。
+    public var defaultPage: PanelPage?
+
+    public init(defaultPage: PanelPage? = nil) {
+        self.defaultPage = defaultPage
+    }
+
+    /// 打开面板时的实际落点：未配置或配置不可用（终端命令关闭）时回落提示词库。
+    public func resolvedDefaultPage(commandsEnabled: Bool) -> PanelPage {
+        guard let page = defaultPage else { return .prompts }
+        return page == .commands && !commandsEnabled ? .prompts : page
+    }
+}
+
 public struct Settings: Sendable, Equatable {
     public var hotkeys = HotkeySettings()
     public var paste = PasteSettings()
@@ -253,6 +277,8 @@ public struct Settings: Sendable, Equatable {
     public var schedule = ScheduleSettings()
     public var commands = CommandScanSettings()
     public var clipArchive = ClipArchiveSettings()
+    /// 面板行为（spec 16.2）：默认落页等。
+    public var panel = PanelSettings()
     public init() {}
 }
 

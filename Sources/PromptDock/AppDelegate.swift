@@ -800,6 +800,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if state.error != nil { notices.append("配置文件有错误，当前使用上次加载成功的版本（详见菜单栏）") }
         if !PasteService.isTrusted { notices.append("未授予辅助功能权限：回车只会复制到剪贴板") }
 
+        panel.defaultPage = state.library.settings.panel.defaultPage
         panel.show(mode: .prompts, prompts: state.library.prompts, frecency: currentFrecency(),
                    notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
