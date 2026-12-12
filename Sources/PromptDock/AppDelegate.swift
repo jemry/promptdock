@@ -848,7 +848,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                    frecency: currentFrecency(), notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
                    selectionSourceApp: sourceApp,
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
-                   declaredCategories: currentDeclaredCategories())
+                   declaredCategories: currentDeclaredCategories(),
+                   commandItems: commandCatalog)
     }
 
     /// 外部入口（浏览器插件）带文字打开动作面板：不读辅助功能选区。
@@ -865,7 +866,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.show(mode: .actions(selection: text), prompts: state.library.prompts,
                    frecency: currentFrecency(), notice: notices.isEmpty ? nil : notices.joined(separator: "\n"),
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
-             declaredCategories: currentDeclaredCategories())
+                   declaredCategories: currentDeclaredCategories(),
+                   commandItems: commandCatalog)
         guard !promptID.isEmpty,
               let prompt = state.library.prompts.first(where: { $0.id == promptID && $0.type == .action })
         else { return }
@@ -967,7 +969,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         panel.show(mode: .prompts, prompts: state.library.prompts,
                    frecency: currentFrecency(), notice: message,
                    favorites: currentFavorites(), declaredGroups: currentDeclaredGroups(),
-             declaredCategories: currentDeclaredCategories())
+                   declaredCategories: currentDeclaredCategories(),
+                   commandItems: commandCatalog)
     }
 
     // MARK: - 终端命令引擎
