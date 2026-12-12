@@ -147,6 +147,8 @@ public enum CommandStore {
         if let d = ov.desc, !d.isEmpty { item.desc = d }
         if let cmt = ov.comment, !cmt.isEmpty { item.comment = cmt }
         if let h = ov.hidden { item.hidden = h }
+        // 人工敏感标记在重新水化之前写入：标记后参数剥离、速拷令牌按敏感重算
+        if let s = ov.sensitive { item.sensitive = s }
         rehydrate(&item, paramDefaults: ov.paramDefaults ?? [:])
     }
 

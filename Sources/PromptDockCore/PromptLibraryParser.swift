@@ -114,6 +114,15 @@ public enum PromptLibraryParser {
                 }
             }
         }
+        if let panel = dict["panel"] as? [String: Any] {
+            if let v = string(panel["default_page"]) {
+                if let page = PanelPage(rawValue: v) {
+                    settings.panel.defaultPage = page
+                } else {
+                    warnings.append(LoadWarning("settings.panel.default_page「\(v)」无效（可选 commands/actions/prompts），已使用默认值 prompts"))
+                }
+            }
+        }
         if let raw = dict["providers"] {
             if let providers = raw as? [String: Any] {
                 settings.providers = parseProviders(providers, warnings: &warnings)
@@ -165,6 +174,18 @@ public enum PromptLibraryParser {
             if let v = cmds["scan_scripts"] as? Bool { settings.commands.scanScripts = v }
             if let v = cmds["scan_paste_pinboards"] as? Bool { settings.commands.scanPastePinboards = v }
             if let v = cmds["ai_generate"] as? Bool { settings.commands.aiGenerate = v }
+            if let arr = cmds["extra_shell_files"] as? [Any] {
+                settings.commands.extraShellFiles = arr.compactMap { optionalText($0) }
+            } else if let s = optionalText(cmds["extra_shell_files"]) {
+                settings.commands.extraShellFiles = s.split(whereSeparator: { ",，;；\n".contains($0) })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
+            if let arr = cmds["extra_script_dirs"] as? [Any] {
+                settings.commands.extraScriptDirs = arr.compactMap { optionalText($0) }
+            } else if let s = optionalText(cmds["extra_script_dirs"]) {
+                settings.commands.extraScriptDirs = s.split(whereSeparator: { ",，;；\n".contains($0) })
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            }
         }
         if let clip = dict["clip_archive"] as? [String: Any] {
             if let v = optionalText(clip["dir"]) { settings.clipArchive.dir = v }

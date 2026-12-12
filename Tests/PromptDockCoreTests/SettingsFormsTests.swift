@@ -84,6 +84,20 @@ import Testing
         #expect(GeneralForm(s) == f)
     }
 
+    @Test func 默认页表单写回() throws {
+        var s = Settings()
+        var f = GeneralForm(s)
+        #expect(f.panelDefaultPage == .prompts)
+        f.panelDefaultPage = .commands
+        try f.apply(to: &s)
+        #expect(s.panel.defaultPage == .commands)
+        // 选回提示词库时不落盘（历史默认）
+        f.panelDefaultPage = .prompts
+        try f.apply(to: &s)
+        #expect(s.panel.defaultPage == nil)
+        #expect(GeneralForm(s) == f)
+    }
+
     @Test func 代理留空表示跟随系统() throws {
         var s = Settings()
         s.network.proxy = ProxySetting(host: "h", port: 1)

@@ -1,4 +1,5 @@
 import Testing
+import Foundation
 @testable import PromptDockCore
 
 /// 覆盖层（spec 16.5）：Paste 条目不保存命令原文；只写改动的字段；关键词为替换语义。
@@ -27,6 +28,53 @@ import Testing
         var auto = item(.autoZshrc, keywords: ["b", "c"])
         CommandStore.applyOverride(CommandOverride(keywords: ["a"]), to: &auto)
         #expect(auto.keywords == ["a"])
+    }
+
+    @Test func 覆盖层可标记敏感并剥参数() {
+        var pin = item(.pinboard, cmd: "登录密码 <password>")
+        pin.params = CommandParameterParser.extract(from: pin.cmd)
+        #expect(!pin.params.isEmpty)
+        CommandStore.applyOverride(CommandOverride(sensitive: true), to: &pin)
+        #expect(pin.sensitive)
+        #expect(pin.params.isEmpty)   // 敏感条目重新水化时剥掉参数，避免表单回显密码
+    }
+
+    @Test func 覆盖层可解除敏感并恢复参数() {
+        var pin = item(.pinboard, cmd: " ssh <host> ")
+        pin.sensitive = true
+        CommandStore.applyOverride(CommandOverride(sensitive: false), to: &pin)
+        #expect(!pin.sensitive)
+        #expect(!pin.params.isEmpty)
+    }
+
+    @Test func 后续编辑保留已有敏感标记() throws {
+        let existing = CommandOverride(sensitive: true)
+        let shown = item(.pinboard, cmd: "real")
+        var edited = shown
+        edited.title = "改个标题"
+        let ov = CommandOverride.updated(existing, from: shown, to: edited)
+        #expect(ov?.sensitive == true)
+        #expect(ov?.title == "改个标题")
+    }
+
+    @Test func 设置页切换敏感写入覆盖层() throws {
+        let shown = item(.pinboard, cmd: "real")
+        var edited = shown
+        edited.sensitive = true
+        #expect(CommandOverride.updated(nil, from: shown, to: edited)?.sensitive == true)
+        // 解除自动判定的敏感：显式写 false
+        var autoSensitive = shown
+        autoSensitive.sensitive = true
+        var unmarked = autoSensitive
+        unmarked.sensitive = false
+        #expect(CommandOverride.updated(nil, from: autoSensitive, to: unmarked)?.sensitive == false)
+        // 没改敏感就不写
+        #expect(CommandOverride.updated(nil, from: shown, to: shown) == nil)
+    }
+
+    @Test func 旧配置没有敏感字段时解码为空() throws {
+        let ov = try JSONDecoder().decode(CommandOverride.self, from: Data(#"{"title":"x"}"#.utf8))
+        #expect(ov.sensitive == nil)
     }
 
     @Test func onlyChangedFieldsAreWrittenAndExistingOnesKept() throws {
