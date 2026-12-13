@@ -80,6 +80,8 @@ public struct GeneralForm: Sendable, Equatable {
     public var actionPanel: String
     public var commandPanel: String
     public var smartDispatch: Bool
+    /// ⌥Space 普通打开时落在的顶层页（spec 16.3）；prompts = 历史默认。
+    public var panelDefaultPage: PanelPage
     public var restoreClipboard: Bool
     public var restoreDelayMs: Int
     public var effort: String
@@ -103,6 +105,8 @@ public struct GeneralForm: Sendable, Equatable {
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
     public var aiGenerate: Bool
+    public var extraShellFiles: String
+    public var extraScriptDirs: String
     public var keepHistory: Bool
 
     public init(_ s: Settings) {
@@ -110,6 +114,7 @@ public struct GeneralForm: Sendable, Equatable {
         actionPanel = s.hotkeys.actionPanel
         commandPanel = s.hotkeys.commandPanel ?? ""
         smartDispatch = s.hotkeys.smartDispatch
+        panelDefaultPage = s.panel.defaultPage ?? .prompts
         restoreClipboard = s.paste.restoreClipboard
         restoreDelayMs = s.paste.restoreDelayMs
         effort = s.llm.effort
@@ -128,6 +133,8 @@ public struct GeneralForm: Sendable, Equatable {
         scanScripts = s.commands.scanScripts
         scanPastePinboards = s.commands.scanPastePinboards
         aiGenerate = s.commands.aiGenerate
+        extraShellFiles = s.commands.extraShellFiles.joined(separator: ", ")
+        extraScriptDirs = s.commands.extraScriptDirs.joined(separator: ", ")
         keepHistory = s.keepHistory
     }
 
@@ -174,6 +181,8 @@ public struct GeneralForm: Sendable, Equatable {
         s.hotkeys.actionPanel = action
         s.hotkeys.commandPanel = cmdRaw.isEmpty ? nil : cmdRaw
         s.hotkeys.smartDispatch = smartDispatch
+        // 提示词库是历史默认，选它不落盘，保持配置整洁
+        s.panel.defaultPage = panelDefaultPage == .prompts ? nil : panelDefaultPage
         s.paste.restoreClipboard = restoreClipboard
         s.paste.restoreDelayMs = restoreDelayMs
         s.llm.effort = effort
@@ -195,7 +204,21 @@ public struct GeneralForm: Sendable, Equatable {
         s.commands.scanScripts = scanScripts
         s.commands.scanPastePinboards = scanPastePinboards
         s.commands.aiGenerate = aiGenerate
+        s.commands.extraShellFiles = Self.parsePathList(extraShellFiles)
+        s.commands.extraScriptDirs = Self.parsePathList(extraScriptDirs)
         s.keepHistory = keepHistory
+    }
+
+    private static func parsePathList(_ raw: String) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for part in raw.split(whereSeparator: { ",，;；\n".contains($0) }) {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                out.append(trimmed)
+            }
+        }
+        return out
     }
 }
 

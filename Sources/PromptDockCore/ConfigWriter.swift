@@ -184,12 +184,22 @@ public enum ConfigWriter {
         ] where value != def {
             cmds.append((Node(key), Node(value ? "true" : "false")))
         }
+        if !s.commands.extraShellFiles.isEmpty {
+            cmds.append(("extra_shell_files", flowList(s.commands.extraShellFiles)))
+        }
+        if !s.commands.extraScriptDirs.isEmpty {
+            cmds.append(("extra_script_dirs", flowList(s.commands.extraScriptDirs)))
+        }
         if !cmds.isEmpty { pairs.append(("commands", map(cmds))) }
         if s.clipArchive != .default {
             var ca: [(Node, Node)] = []
             if let d = s.clipArchive.dir { ca.append(("dir", str(d))) }
             if s.clipArchive.split != .topic { ca.append(("split", str(s.clipArchive.split.rawValue))) }
             if !ca.isEmpty { pairs.append(("clip_archive", map(ca))) }
+        }
+        // 面板行为（spec 16.3）：只写非默认值
+        if let page = s.panel.defaultPage {
+            pairs.append(("panel", map([("default_page", str(page.rawValue))])))
         }
         return try Yams.serialize(node: map([("settings", map(pairs))]), indent: 2, width: -1, allowUnicode: true)
     }

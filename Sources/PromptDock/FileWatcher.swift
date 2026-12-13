@@ -7,22 +7,34 @@ import Foundation
 @MainActor
 final class FileWatcher {
     private let link: URL
+    private let watchParentDir: Bool
     private let onChange: @MainActor () -> Void
     private var sources: [DispatchSourceFileSystemObject] = []
     private var pending: DispatchWorkItem?
 
-    init(file: URL, onChange: @escaping @MainActor () -> Void) {
+    init(file: URL, watchParentDir: Bool = true, onChange: @escaping @MainActor () -> Void) {
         self.link = file
+        self.watchParentDir = watchParentDir
         self.onChange = onChange
         arm()
+    }
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+        sources.forEach { $0.cancel() }
+        sources = []
     }
 
     private func arm() {
         sources.forEach { $0.cancel() }
         sources = []
         let real = link.resolvingSymlinksInPath()
-        var targets = [real.path, real.deletingLastPathComponent().path]
-        if real != link { targets.append(link.deletingLastPathComponent().path) }
+        var targets = [real.path]
+        if watchParentDir {
+            targets.append(real.deletingLastPathComponent().path)
+            if real != link { targets.append(link.deletingLastPathComponent().path) }
+        }
         for path in Set(targets) {
             let fd = open(path, O_EVTONLY)
             guard fd >= 0 else { continue }

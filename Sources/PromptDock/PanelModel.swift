@@ -13,6 +13,11 @@ enum PaletteDomain: String, CaseIterable, Equatable {
     case commands
     case actions
     case prompts
+
+    /// Core 的 PanelPage 与本类型同 raw value（spec 16.3）。
+    init(page: PanelPage) {
+        self = PaletteDomain(rawValue: page.rawValue) ?? .prompts
+    }
 }
 
 enum ActionPhase: Equatable {
@@ -444,7 +449,8 @@ final class PanelModel {
                  selectionSourceApp: String? = nil, favorites: Set<String> = [],
                  declaredGroups: [String] = [], declaredCategories: [String: [String]] = [:],
                  commandItems: [CommandItem] = [], initialGroup: String? = nil,
-                 commandsEnabled: Bool = false, aiGenerateEnabled: Bool = false) {
+                 commandsEnabled: Bool = false, aiGenerateEnabled: Bool = false,
+                 defaultPage: PanelPage? = nil) {
         self.mode = mode
         self.commandsEnabled = commandsEnabled
         self.aiGenerateEnabled = commandsEnabled && aiGenerateEnabled
@@ -506,9 +512,19 @@ final class PanelModel {
                     self.activeCategory = nil
                 }
             } else {
-                self.domain = .prompts
-                self.activeGroup = PromptGroups.defaultName
-                self.activeCategory = nil
+                // 普通打开（spec 16.3）：落在设置指定的默认页，未配置或不可用时回落提示词库
+                let landing = PaletteDomain(page: PanelSettings(defaultPage: defaultPage).resolvedDefaultPage(commandsEnabled: commandsEnabled))
+                self.domain = landing
+                switch landing {
+                case .prompts:
+                    self.activeGroup = PromptGroups.defaultName
+                    self.activeCategory = nil
+                case .commands:
+                    self.selectedCommandSubcat = "all"
+                case .actions:
+                    // 注意：prepare 开头已把局部 mode 赋给 self.mode，这里必须改属性（对齐 switchDomain 语义）
+                    if case .prompts = mode { self.mode = .actions(selection: "") }
+                }
             }
         }
 

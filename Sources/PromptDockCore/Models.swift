@@ -193,16 +193,23 @@ public struct CommandScanSettings: Sendable, Equatable {
     public var scanScripts: Bool
     public var scanPastePinboards: Bool
     public var aiGenerate: Bool
+    /// 用户自定义的额外 Shell 配置文件（如 ~/.zsh/aliases.zsh、~/.bashrc）
+    public var extraShellFiles: [String]
+    /// 用户自定义的额外脚本扫描目录（如 ~/bin、~/work/scripts）
+    public var extraScriptDirs: [String]
 
     public static let `default` = CommandScanSettings()
 
     public init(enabled: Bool = false, scanZshrc: Bool = false, scanScripts: Bool = false,
-                scanPastePinboards: Bool = false, aiGenerate: Bool = false) {
+                scanPastePinboards: Bool = false, aiGenerate: Bool = false,
+                extraShellFiles: [String] = [], extraScriptDirs: [String] = []) {
         self.enabled = enabled
         self.scanZshrc = scanZshrc
         self.scanScripts = scanScripts
         self.scanPastePinboards = scanPastePinboards
         self.aiGenerate = aiGenerate
+        self.extraShellFiles = extraShellFiles
+        self.extraScriptDirs = extraScriptDirs
     }
 
     public var zshrcActive: Bool { enabled && scanZshrc }
@@ -232,6 +239,30 @@ public struct ClipArchiveSettings: Sendable, Equatable {
     }
 }
 
+/// 面板顶层页（spec 16.3），与 App 层 PaletteDomain 一一对应。
+public enum PanelPage: String, Sendable, Equatable, CaseIterable {
+    case commands
+    case actions
+    case prompts
+}
+
+public struct PanelSettings: Sendable, Equatable {
+    /// ⌥Space 普通打开时落在的顶层页；nil = 提示词库（历史默认）。
+    /// 显式入口（⌥C、promptdock://actions、智能分流带选区）不受影响；
+    /// 终端命令功能关闭时一律回落 prompts（spec 16.2：关闭时与引入前一致）。
+    public var defaultPage: PanelPage?
+
+    public init(defaultPage: PanelPage? = nil) {
+        self.defaultPage = defaultPage
+    }
+
+    /// 打开面板时的实际落点：未配置或终端命令功能关闭时回落提示词库。
+    public func resolvedDefaultPage(commandsEnabled: Bool) -> PanelPage {
+        guard commandsEnabled, let page = defaultPage else { return .prompts }
+        return page
+    }
+}
+
 public struct Settings: Sendable, Equatable {
     public var hotkeys = HotkeySettings()
     public var paste = PasteSettings()
@@ -246,6 +277,8 @@ public struct Settings: Sendable, Equatable {
     public var schedule = ScheduleSettings()
     public var commands = CommandScanSettings()
     public var clipArchive = ClipArchiveSettings()
+    /// 面板行为（spec 16.3）：默认落页等。
+    public var panel = PanelSettings()
     public init() {}
 }
 

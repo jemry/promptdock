@@ -169,6 +169,9 @@ public struct CommandOverride: Codable, Sendable, Equatable {
     public var comment: String?
     public var hidden: Bool?
     public var paramDefaults: [String: String]?
+    /// 手工标记/解除敏感（读取器按标题与看板名自动判定之外的人工兜底，2026-12-12）。
+    /// 标记后参数被剥离、外发拦截、副标题打码；Paste 内容本身不变。
+    public var sensitive: Bool?
 
     public init(
         title: String? = nil,
@@ -178,7 +181,8 @@ public struct CommandOverride: Codable, Sendable, Equatable {
         desc: String? = nil,
         comment: String? = nil,
         hidden: Bool? = nil,
-        paramDefaults: [String: String]? = nil
+        paramDefaults: [String: String]? = nil,
+        sensitive: Bool? = nil
     ) {
         self.title = title
         self.cmd = cmd
@@ -188,6 +192,7 @@ public struct CommandOverride: Codable, Sendable, Equatable {
         self.comment = comment
         self.hidden = hidden
         self.paramDefaults = paramDefaults
+        self.sensitive = sensitive
     }
 }
 
@@ -207,6 +212,7 @@ extension CommandOverride {
         if edited.desc != shown.desc { ov.desc = edited.desc }
         if edited.comment != shown.comment { ov.comment = edited.comment }
         if edited.hidden != shown.hidden { ov.hidden = edited.hidden }
+        if edited.sensitive != shown.sensitive { ov.sensitive = edited.sensitive }
         return ov == CommandOverride() ? nil : ov
     }
 }
