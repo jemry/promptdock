@@ -8,6 +8,8 @@ public enum CommandStoreEdit: Sendable, Equatable {
     case deleteCustom(id: String)
     /// nil 表示删除该键的覆盖层。
     case setOverride(key: String, CommandOverride?)
+    /// 更新全量命令排序（空数组表示清除自定义排序，恢复默认顺序）。
+    case setOrder([String])
 }
 
 public enum CommandStoreLoadResult: Sendable, Equatable {
@@ -126,11 +128,19 @@ public enum CommandStoreFile {
                 data.custom[index] = item
             } else {
                 data.custom.insert(item, at: 0)
+                if !data.order.isEmpty {
+                    data.order = CommandStore.sanitizeOrder([item.id] + data.order)
+                }
             }
         case .deleteCustom(let id):
             data.custom.removeAll { $0.id == id }
+            if !data.order.isEmpty {
+                data.order.removeAll { $0 == id }
+            }
         case .setOverride(let key, let override):
             data.overrides[key] = override
+        case .setOrder(let ids):
+            data.order = CommandStore.sanitizeOrder(ids)
         }
     }
 
@@ -144,12 +154,24 @@ public enum CommandStoreFile {
     private static func render(original: String?, current: CommandStoreData, updated: CommandStoreData) throws -> String {
         let customText = try section("custom", updated.custom, sortKeys: false)
         let overridesText = try section("overrides", updated.overrides, sortKeys: true)
+        let orderText = updated.order.isEmpty ? nil : try section("order", updated.order, sortKeys: false)
         // 新文件、空文件、旧的 JSON 文件：整体写成 YAML
         guard let original, !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !original.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") else {
+            if let orderText {
+                return "version: \(updated.version)\n\n\(orderText)\n\n\(customText)\n\n\(overridesText)\n"
+            }
             return "version: \(updated.version)\n\n\(customText)\n\n\(overridesText)\n"
         }
         var lines = original.components(separatedBy: "\n")
+        if updated.order != current.order {
+            if let orderText {
+                let hasVersion = lines.contains { $0 == "version:" || $0.hasPrefix("version:") }
+                try ConfigWriter.replaceSection("order", with: orderText, in: &lines, insertAfter: hasVersion ? "version" : nil)
+            } else {
+                removeTopLevelSection("order", in: &lines)
+            }
+        }
         if try canonical(CommandStoreData(custom: updated.custom)) != canonical(CommandStoreData(custom: current.custom)) {
             try ConfigWriter.replaceSection("custom", with: customText, in: &lines, insertAfter: nil)
         }
@@ -157,6 +179,35 @@ public enum CommandStoreFile {
             try ConfigWriter.replaceSection("overrides", with: overridesText, in: &lines, insertAfter: nil)
         }
         return lines.joined(separator: "\n")
+    }
+
+    private static func removeTopLevelSection(_ key: String, in lines: inout [String]) {
+        guard let start = lines.firstIndex(where: { $0 == "\(key):" || $0.hasPrefix("\(key): ") || $0.hasPrefix("\(key):\t") }) else {
+            return
+        }
+        var end = start + 1
+        while end < lines.count {
+            let line = lines[end]
+            if let first = line.first, first != " ", first != "\t", first != "#", first != "-" {
+                break
+            }
+            end += 1
+        }
+        var keep = end
+        while keep > start + 1 {
+            let prev = lines[keep - 1]
+            let trimmed = prev.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || prev.hasPrefix("#") {
+                keep -= 1
+            } else {
+                break
+            }
+        }
+        var removeEnd = keep
+        if removeEnd < lines.count, lines[removeEnd].trimmingCharacters(in: .whitespaces).isEmpty {
+            removeEnd += 1
+        }
+        lines.removeSubrange(start..<removeEnd)
     }
 
     private static func section<T: Encodable>(_ key: String, _ value: T, sortKeys: Bool) throws -> String {

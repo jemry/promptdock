@@ -7,14 +7,22 @@ public struct CommandStoreData: Codable, Sendable, Equatable {
     public var custom: [CommandItem]
     /// 键可为条目 `id`（如 `auto:zshrc:cct`）或命令文本（如 `cct`），无损覆盖标题/分类/搜索词/隐藏状态。
     public var overrides: [String: CommandOverride]
+    /// 跨自定义、自动扫描与 Paste 看板的手动排序 `id` 列表；为空时使用默认来源顺序且不写出到 YAML。
+    public var order: [String]
 
-    public init(version: Int = 1, custom: [CommandItem] = [], overrides: [String: CommandOverride] = [:]) {
+    public init(
+        version: Int = 1,
+        custom: [CommandItem] = [],
+        overrides: [String: CommandOverride] = [:],
+        order: [String] = []
+    ) {
         self.version = version
         self.custom = custom
         self.overrides = overrides
+        self.order = CommandStore.sanitizeOrder(order)
     }
 
-    enum CodingKeys: String, CodingKey { case version, custom, overrides }
+    enum CodingKeys: String, CodingKey { case version, order, custom, overrides }
 
     /// 顶层各字段均可缺省（spec 16.5）。
     public init(from decoder: Decoder) throws {
@@ -22,10 +30,34 @@ public struct CommandStoreData: Codable, Sendable, Equatable {
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
         custom = try c.decodeIfPresent([CommandItem].self, forKey: .custom) ?? []
         overrides = try c.decodeIfPresent([String: CommandOverride].self, forKey: .overrides) ?? [:]
+        order = CommandStore.sanitizeOrder(try c.decodeIfPresent([String].self, forKey: .order) ?? [])
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        if !order.isEmpty {
+            try c.encode(order, forKey: .order)
+        }
+        try c.encode(custom, forKey: .custom)
+        try c.encode(overrides, forKey: .overrides)
     }
 }
 
 public enum CommandStore {
+    public static func sanitizeOrder(_ ids: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        out.reserveCapacity(ids.count)
+        for raw in ids {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, seen.insert(trimmed).inserted {
+                out.append(trimmed)
+            }
+        }
+        return out
+    }
+
     /// 合并自定义命令、`.zshrc`/`scripts` 自动项、Paste 看板与覆盖层，生成完整索引目录。
     public static func mergeCatalog(
         store: CommandStoreData,
@@ -83,6 +115,21 @@ public enum CommandStore {
             }
         }
 
+        if !store.order.isEmpty {
+            var byID = Dictionary(uniqueKeysWithValues: result.map { ($0.id, $0) })
+            var ordered: [CommandItem] = []
+            ordered.reserveCapacity(result.count)
+            for id in store.order {
+                if let item = byID.removeValue(forKey: id) {
+                    ordered.append(item)
+                }
+            }
+            for item in result where byID[item.id] != nil {
+                ordered.append(item)
+            }
+            result = ordered
+        }
+
         prewarmSearchIndex(result)
         return result
     }
@@ -134,6 +181,9 @@ public enum CommandStore {
             warn: candidate.warn
         )
         store.custom.insert(entry, at: 0)
+        if !store.order.isEmpty {
+            store.order = sanitizeOrder([newID] + store.order)
+        }
         return (newID, false)
     }
 

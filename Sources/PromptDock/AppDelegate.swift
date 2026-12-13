@@ -1919,17 +1919,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func menuToggleLogin() {
-        let service = SMAppService.mainApp
+        let targetEnabled = !LaunchAtLoginController.isEnabled
         do {
-            if service.status == .enabled {
-                try service.unregister()
-                Log.info("已关闭开机自启")
-            } else {
-                try service.register()
-                Log.info("已开启开机自启")
+            try LaunchAtLoginController.setEnabled(targetEnabled)
+            settingsWindow.currentModel?.refreshLaunchAtLoginStatus()
+            if targetEnabled, LaunchAtLoginController.requiresApproval {
+                NSApp.activate()
+                let alert = NSAlert()
+                alert.messageText = "需要在系统设置中允许开机自启"
+                alert.informativeText = "请在「系统设置 → 通用 → 登录项」中打开 PromptDock 的开关。"
+                alert.addButton(withTitle: "打开登录项设置")
+                alert.addButton(withTitle: "稍后")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    LaunchAtLoginController.openSystemLoginItemsSettings()
+                }
             }
         } catch {
-            Log.error("切换开机自启失败：\(error)")
+            settingsWindow.currentModel?.refreshLaunchAtLoginStatus()
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.messageText = "切换开机自启失败"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
+    }
+}
+
+/// 统一封装 `SMAppService.mainApp` 开机自启状态读取与切换，供菜单栏与设置窗口共享。
+enum LaunchAtLoginController {
+    static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+    static var requiresApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
+
+    static func setEnabled(_ enabled: Bool) throws {
+        let service = SMAppService.mainApp
+        if enabled {
+            if service.status != .enabled {
+                try service.register()
+            }
+            Log.info("已开启开机自启（status=\(service.status.rawValue)）")
+        } else {
+            if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            }
+            Log.info("已关闭开机自启")
+        }
+    }
+
+    @MainActor
+    static func openSystemLoginItemsSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") {
+            NSWorkspace.shared.open(url)
         }
     }
 }

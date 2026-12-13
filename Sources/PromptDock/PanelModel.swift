@@ -668,7 +668,7 @@ final class PanelModel {
 
         switch domain {
         case .actions:
-            let visible = allPrompts.filter { $0.type == .action }
+            let visible = PromptGroups.alignedWithSections(allPrompts.filter { $0.type == .action })
             if isInputFallbackMode {
                 let keep = selected?.prompt.id
                 results = Matcher.rank(prompts: visible, frecency: frecency, query: "")
@@ -696,7 +696,14 @@ final class PanelModel {
                 filteredCmds = commandItems.filter { $0.category == selectedCommandSubcat }
             }
             let virtualPrompts = filteredCmds.map { $0.toVirtualPrompt() }
-            var ranked = Matcher.rank(prompts: virtualPrompts, frecency: frecency, query: query, skipContentIDs: sensitiveCommandIDs)
+            let useFrecencyOnEmpty = (selectedCommandSubcat == "🔥 常用")
+            var ranked = Matcher.rank(
+                prompts: virtualPrompts,
+                frecency: frecency,
+                query: query,
+                skipContentIDs: sensitiveCommandIDs,
+                preserveOrderWhenEmpty: !useFrecencyOnEmpty
+            )
 
             if !query.isEmpty && ranked.isEmpty {
                 if selectedCommandSubcat != "all" {
@@ -721,7 +728,10 @@ final class PanelModel {
             requestScroll(to: "__LIST_TOP__")
 
         case .prompts:
-            let visible = allPrompts.filter { $0.type == .snippet }
+            let visible = PromptGroups.alignedWithSections(
+                allPrompts.filter { $0.type == .snippet },
+                declared: declaredGroups
+            )
             groupTabs = PromptGroups.tabs(of: visible, favorites: favorites, declared: declaredGroups)
             if !groupTabs.contains(activeGroup) { activeGroup = PromptGroups.defaultName }
             groupCategories = PromptGroups.categories(of: visible, group: activeGroup,

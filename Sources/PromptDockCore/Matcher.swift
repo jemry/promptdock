@@ -31,13 +31,20 @@ public enum Matcher {
 
     // MARK: - 排序
 
-    public static func rank(prompts: [Prompt], frecency: [String: Double], query: String, skipContentIDs: Set<String> = []) -> [RankedPrompt] {
+    public static func rank(
+        prompts: [Prompt],
+        frecency: [String: Double],
+        query: String,
+        skipContentIDs: Set<String> = [],
+        preserveOrderWhenEmpty: Bool = true
+    ) -> [RankedPrompt] {
         let q = normalize(query)
 
         if q.isEmpty {
-            return prompts
-                .map { RankedPrompt(prompt: $0, score: frecency[$0.id] ?? 0, matchScore: 0, frecency: frecency[$0.id] ?? 0) }
-                .sorted(by: ordered)
+            let items = prompts.map {
+                RankedPrompt(prompt: $0, score: frecency[$0.id] ?? 0, matchScore: 0, frecency: frecency[$0.id] ?? 0)
+            }
+            return preserveOrderWhenEmpty ? items : items.sorted(by: ordered)
         }
 
         let matched: [(Prompt, Double)] = prompts.compactMap { prompt in

@@ -41,4 +41,40 @@ extension PromptGroups {
         }
         return result
     }
+
+    /// 将条目数组按设置页 `sections(of:)` 的视觉分节顺序（类型 → 分组 → 无分类优先、各分类首现序）对齐，
+    /// 使设置页与悬浮面板在无搜索词时的展示顺序严格一致。
+    public static func alignedWithSections(_ prompts: [Prompt], declared: [String] = []) -> [Prompt] {
+        alignedBySectionOrder(prompts, declared: declared) { _, p in p }
+    }
+
+    /// 泛型分节顺序对齐（支持设置页未保存草稿中可能出现重复 form.id 的场景，内部按唯一槽位索引映射）。
+    public static func alignedBySectionOrder<T>(
+        _ items: [T],
+        declared: [String] = [],
+        asPrompt: (Int, T) -> Prompt
+    ) -> [T] {
+        guard items.count > 1 else { return items }
+        let synthetic: [Prompt] = items.enumerated().map { idx, item in
+            var p = asPrompt(idx, item)
+            p.id = "__slot_\(idx)"
+            return p
+        }
+        let orderedIDs = sections(of: synthetic, declared: declared)
+            .flatMap(\.blocks)
+            .flatMap(\.ids)
+        var out: [T] = []
+        out.reserveCapacity(items.count)
+        var used = Set<Int>()
+        for slotID in orderedIDs {
+            if let raw = slotID.split(separator: "_").last, let idx = Int(raw),
+               items.indices.contains(idx), used.insert(idx).inserted {
+                out.append(items[idx])
+            }
+        }
+        for idx in items.indices where !used.contains(idx) {
+            out.append(items[idx])
+        }
+        return out
+    }
 }

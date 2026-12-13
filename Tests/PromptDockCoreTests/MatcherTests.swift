@@ -57,9 +57,16 @@ import Testing
         #expect(Matcher.matchScore(query: "dev", prompt: prompt) == 0.6)      // tag 完全相等 1.0 × 0.6
     }
 
-    @Test func emptyQuerySortsByFrecencyThenTitle() {
+    @Test func emptyQueryPreservesConfiguredOrder() {
+        let prompts = [p("c", title: "Charlie"), p("a", title: "Alpha"), p("b", title: "Bravo")]
+        let ranked = Matcher.rank(prompts: prompts, frecency: ["b": 10.0, "a": 2.0], query: "  ")
+        #expect(ranked.map(\.prompt.id) == ["c", "a", "b"])
+        #expect(ranked[2].frecency == 10.0)
+    }
+
+    @Test func emptyQueryCanOptInToFrecencySort() {
         let prompts = [p("a", title: "Charlie"), p("b", title: "Alpha"), p("c", title: "Bravo")]
-        let ranked = Matcher.rank(prompts: prompts, frecency: ["a": 2.0], query: "  ")
+        let ranked = Matcher.rank(prompts: prompts, frecency: ["a": 2.0], query: "  ", preserveOrderWhenEmpty: false)
         #expect(ranked.map(\.prompt.id) == ["a", "b", "c"])
     }
 
