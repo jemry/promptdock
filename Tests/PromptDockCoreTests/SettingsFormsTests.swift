@@ -84,6 +84,19 @@ import Testing
         #expect(GeneralForm(s) == f)
     }
 
+    @Test func 空查询排序表单写回() throws {
+        var s = Settings()
+        var f = GeneralForm(s)
+        #expect(f.emptyQueryOrder == .manual)
+        f.emptyQueryOrder = .frecency
+        try f.apply(to: &s)
+        #expect(s.panel.emptyQueryOrder == .frecency)
+        f.emptyQueryOrder = .manual
+        try f.apply(to: &s)
+        #expect(s.panel.emptyQueryOrder == .manual)
+        #expect(GeneralForm(s) == f)
+    }
+
     @Test func 默认页表单写回() throws {
         var s = Settings()
         var f = GeneralForm(s)

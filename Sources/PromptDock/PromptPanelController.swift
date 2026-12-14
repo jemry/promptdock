@@ -70,6 +70,10 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     var aiGenerateEnabled = false
     /// ⌥Space 普通打开时的默认顶层页（spec 16.3）；nil = 提示词库。
     var defaultPage: PanelPage?
+    /// 无搜索词时的排序（spec 7.3），由 AppDelegate 在配置加载后设置，立即同步给模型。
+    var emptyQueryOrder: EmptyQueryOrder = .manual {
+        didSet { model.emptyQueryOrder = emptyQueryOrder }
+    }
     /// 日程确认卡 ⇥ / 类型切换按钮：日程 ↔ 待办（spec 9.9），由 AppDelegate 实现（需要设置与日历列表）。
     var onToggleScheduleKind: () -> Void = {}
     /// 日程确认卡 ⌘Z / 撤销按钮：删除刚写入的一条。

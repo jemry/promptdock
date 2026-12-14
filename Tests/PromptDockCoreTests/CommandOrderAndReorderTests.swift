@@ -88,6 +88,23 @@ import Testing
         #expect(afterReset.order.isEmpty)
     }
 
+    @Test func settingThenClearingOrderRestoresFileByteForByte() throws {
+        let url = try tempDir().appendingPathComponent("commands.yaml")
+        let original = "version: 1\n\n# 自定义区手写注释\ncustom:\n  - id: cmd:a\n    title: A\n    cmd: echo a\n\n# 覆盖层手写注释\noverrides:\n  cct:\n    title: 启动\n"
+        try original.write(to: url, atomically: true, encoding: .utf8)
+
+        try CommandStoreFile.apply([.setOrder(["cmd:a", "pinboard:1"])], to: url)
+        let withOrder = try String(contentsOf: url, encoding: .utf8)
+        // order 段与 version、后续段之间各隔一个空行
+        #expect(withOrder.hasPrefix("version: 1\n\norder:\n- cmd:a\n- pinboard:1\n\n# 自定义区手写注释\n"))
+
+        try CommandStoreFile.apply([.setOrder(["pinboard:1", "cmd:a"])], to: url)
+        #expect(try String(contentsOf: url, encoding: .utf8).hasPrefix("version: 1\n\norder:\n- pinboard:1\n- cmd:a\n\n# 自定义区"))
+
+        try CommandStoreFile.apply([.setOrder([])], to: url)
+        #expect(try String(contentsOf: url, encoding: .utf8) == original)
+    }
+
     @Test func itemReorderMoveRelativeWorksInFullAndFilteredViews() {
         // 全量 [a, b, c, d, e]，筛选视图仅见 [b, d]：把 d 拖到 b 位置，全量变为 [a, d, b, c, e]
         var list = ["a", "b", "c", "d", "e"]

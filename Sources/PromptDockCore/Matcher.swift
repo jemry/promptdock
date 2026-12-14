@@ -174,6 +174,11 @@ public enum Matcher {
         return best
     }
 
+    /// 与 `rank` 判断「查询为空」的口径一致（去首尾空白后为空）。
+    public static func isEmptyQuery(_ s: String) -> Bool {
+        normalize(s).isEmpty
+    }
+
     private static func normalize(_ s: String) -> String {
         s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }

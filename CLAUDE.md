@@ -45,6 +45,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | `commands.yaml` 解析失败曾静默回落到内置示例，下次保存覆盖用户文件 | 一律走 `CommandStoreFile.apply/update`：基于磁盘当前内容增量修改，格式错误拒绝写入，写前备份 `.bak`；内置示例只在内存中显示 |
 | ⌘E 曾按命令文本判断是否拦截，填参后文本变了就绕过；还会附带目录里其他条目的说明 | 外发判断按条目来源（`CommandAIService.planExplain(item:resolvedText:)`），只发送选中那一条命令的文本；⌘K 只发搜索框文字 |
 | 读取 Paste 数据库：系统授权框被关掉后不会再弹，`tccutil reset SystemPolicyAppData local.jemry.promptdock` 后也不弹；终端能读不代表 App 能读（2026-12-10 实测） | 只能让用户手动给完全磁盘访问权限（设置页提示条有按钮）；Paste 字段开头有 1 字节版本号 0x01，剪贴板数据是 `dataByType` 格式，排查只看结构（键名、长度），不输出收藏内容 |
+| SwiftUI 的 `onDrag` 没有拖拽结束回调：在列表外（编辑区、窗口外）松手时 `performDrop` 不触发，界面顺序已变但没写盘（PR #5 审查，2026-12-14） | 拖拽开始时调 `SettingsModel.watchDragEnd()`：轮询鼠标左键，松开即调 `finish*Drag`（幂等）；Timer 必须加到 `.common` 模式，拖拽期间主线程跑在 eventTracking 模式 |
 | 终端命令功能关闭时，面板行为必须与引入前一致（⇥ 切分组、⇧↩ 等同 ↩、⌘K/⌘E 放行） | 改面板按键或顶层页时，两种状态都要验证；装配器 `CommandCatalogAssembler` 在关闭时不调用任何读取器（有单元测试） |
 
 ## 约定

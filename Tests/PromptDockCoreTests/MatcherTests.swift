@@ -64,6 +64,12 @@ import Testing
         #expect(ranked[2].frecency == 10.0)
     }
 
+    @Test func isEmptyQueryMatchesRankSemantics() {
+        #expect(Matcher.isEmptyQuery(""))
+        #expect(Matcher.isEmptyQuery(" \n\t"))
+        #expect(!Matcher.isEmptyQuery(" a "))
+    }
+
     @Test func emptyQueryCanOptInToFrecencySort() {
         let prompts = [p("a", title: "Charlie"), p("b", title: "Alpha"), p("c", title: "Bravo")]
         let ranked = Matcher.rank(prompts: prompts, frecency: ["a": 2.0], query: "  ", preserveOrderWhenEmpty: false)

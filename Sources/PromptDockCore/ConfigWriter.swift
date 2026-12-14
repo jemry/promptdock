@@ -198,9 +198,10 @@ public enum ConfigWriter {
             if !ca.isEmpty { pairs.append(("clip_archive", map(ca))) }
         }
         // 面板行为（spec 16.3）：只写非默认值
-        if let page = s.panel.defaultPage {
-            pairs.append(("panel", map([("default_page", str(page.rawValue))])))
-        }
+        var panel: [(Node, Node)] = []
+        if let page = s.panel.defaultPage { panel.append(("default_page", str(page.rawValue))) }
+        if s.panel.emptyQueryOrder != .manual { panel.append(("empty_query_order", str(s.panel.emptyQueryOrder.rawValue))) }
+        if !panel.isEmpty { pairs.append(("panel", map(panel))) }
         return try Yams.serialize(node: map([("settings", map(pairs))]), indent: 2, width: -1, allowUnicode: true)
     }
 

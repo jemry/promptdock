@@ -122,6 +122,13 @@ public enum PromptLibraryParser {
                     warnings.append(LoadWarning("settings.panel.default_page「\(v)」无效（可选 commands/actions/prompts），已使用默认值 prompts"))
                 }
             }
+            if let v = string(panel["empty_query_order"]) {
+                if let order = EmptyQueryOrder(rawValue: v) {
+                    settings.panel.emptyQueryOrder = order
+                } else {
+                    warnings.append(LoadWarning("settings.panel.empty_query_order「\(v)」无效（可选 manual/frecency），已使用默认值 manual"))
+                }
+            }
         }
         if let raw = dict["providers"] {
             if let providers = raw as? [String: Any] {

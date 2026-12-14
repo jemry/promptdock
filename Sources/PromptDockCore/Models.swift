@@ -246,15 +246,29 @@ public enum PanelPage: String, Sendable, Equatable, CaseIterable {
     case prompts
 }
 
+/// 面板无搜索词时的排序方式（spec 7.3）。
+public enum EmptyQueryOrder: String, Sendable, Equatable, CaseIterable {
+    /// 严格保持设置页 / 配置文件的顺序（默认）。
+    case manual
+    /// 按 frecency 降序，相同按标题（2026-12-13 之前的行为）。
+    case frecency
+}
+
 public struct PanelSettings: Sendable, Equatable {
     /// ⌥Space 普通打开时落在的顶层页；nil = 提示词库（历史默认）。
     /// 显式入口（⌥C、promptdock://actions、智能分流带选区）不受影响；
     /// 终端命令功能关闭时一律回落 prompts（spec 16.2：关闭时与引入前一致）。
     public var defaultPage: PanelPage?
+    /// 无搜索词时的排序；manual 为默认值，不落盘。命令页「🔥 常用」芯片不受影响。
+    public var emptyQueryOrder: EmptyQueryOrder
 
-    public init(defaultPage: PanelPage? = nil) {
+    public init(defaultPage: PanelPage? = nil, emptyQueryOrder: EmptyQueryOrder = .manual) {
         self.defaultPage = defaultPage
+        self.emptyQueryOrder = emptyQueryOrder
     }
+
+    /// 传给 `Matcher.rank(preserveOrderWhenEmpty:)`。
+    public var preservesOrderWhenEmpty: Bool { emptyQueryOrder == .manual }
 
     /// 打开面板时的实际落点：未配置或终端命令功能关闭时回落提示词库。
     public func resolvedDefaultPage(commandsEnabled: Bool) -> PanelPage {

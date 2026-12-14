@@ -241,6 +241,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         registerHotkeysIfChanged()
+        panel.emptyQueryOrder = state.library.settings.panel.emptyQueryOrder
         reloadCommandCatalog()
         panel.update(prompts: state.library.prompts)
         updateStatusIcon()

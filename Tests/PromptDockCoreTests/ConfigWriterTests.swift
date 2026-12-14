@@ -60,6 +60,34 @@ import Testing
         }
     }
 
+    /// spec 7.3：无搜索词排序默认 manual，不落盘；frecency 才写出。
+    @Test func 空查询排序默认手动且不落盘() throws {
+        #expect(Settings().panel.emptyQueryOrder == .manual)
+        #expect(PanelSettings().preservesOrderWhenEmpty)
+        let updated = try ConfigWriter.replacingSettings(in: "version: 1\nprompts: []\n", with: Settings())
+        #expect(!updated.contains("empty_query_order"))
+    }
+
+    @Test func 空查询排序按频率可往返且与默认页共存() throws {
+        var s = Settings()
+        s.panel.emptyQueryOrder = .frecency
+        s.panel.defaultPage = .commands
+        let updated = try ConfigWriter.replacingSettings(in: "version: 1\nprompts: []\n", with: s)
+        #expect(updated.contains("empty_query_order: frecency"))
+        let parsed = try PromptLibraryParser.parse(updated)
+        #expect(parsed.library.settings.panel == s.panel)
+        #expect(!parsed.library.settings.panel.preservesOrderWhenEmpty)
+        #expect(parsed.warnings.isEmpty)
+    }
+
+    @Test func 空查询排序非法值给警告并回落手动() throws {
+        let parsed = try PromptLibraryParser.parse(
+            "version: 1\nsettings:\n  panel:\n    empty_query_order: bogus\nprompts: []\n")
+        #expect(parsed.library.settings.panel.emptyQueryOrder == .manual)
+        #expect(parsed.warnings.count == 1)
+        #expect(parsed.warnings.first?.message.contains("empty_query_order") == true)
+    }
+
     /// spec 16.2：总开关关闭时 ⌥Space 与引入前一致，默认页配置一律不生效。
     @Test func 命令功能关闭时默认页一律回落提示词库() {
         for page in PanelPage.allCases {

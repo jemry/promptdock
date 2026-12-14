@@ -166,8 +166,13 @@ public enum CommandStoreFile {
         var lines = original.components(separatedBy: "\n")
         if updated.order != current.order {
             if let orderText {
-                let hasVersion = lines.contains { $0 == "version:" || $0.hasPrefix("version:") }
-                try ConfigWriter.replaceSection("order", with: orderText, in: &lines, insertAfter: hasVersion ? "version" : nil)
+                let hasOrder = lines.contains { $0 == "order:" || $0.hasPrefix("order:") }
+                let versionIndex = lines.firstIndex { $0 == "version:" || $0.hasPrefix("version:") }
+                try ConfigWriter.replaceSection("order", with: orderText, in: &lines, insertAfter: versionIndex == nil ? nil : "version")
+                // 新插在 version 后面时补一个空行，与其他段的间隔一致；清除时 removeTopLevelSection 连同其后空行一起删，文件逐字节还原
+                if !hasOrder, let versionIndex {
+                    lines.insert("", at: versionIndex + 1)
+                }
             } else {
                 removeTopLevelSection("order", in: &lines)
             }

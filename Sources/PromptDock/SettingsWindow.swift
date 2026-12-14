@@ -379,6 +379,27 @@ final class SettingsModel {
         draggingPromptID = nil
     }
 
+    private var dragEndTimer: Timer?
+
+    /// SwiftUI 没有拖拽结束回调：在列表外（编辑区、窗口外）松手时 performDrop 不会触发，
+    /// 界面顺序已变而 commands.yaml 未写。拖拽开始后轮询鼠标左键，松开即收尾；
+    /// finish 系列幂等，与 performDrop 重复调用无副作用。
+    func watchDragEnd() {
+        dragEndTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+                self.dragEndTimer?.invalidate()
+                self.dragEndTimer = nil
+                self.finishCommandDrag()
+                self.finishPromptDrag()
+            }
+        }
+        // 拖拽期间主线程跑在 eventTracking 模式，必须加到 common 模式
+        RunLoop.main.add(timer, forMode: .common)
+        dragEndTimer = timer
+    }
+
     func stepPrompt(_ rowID: UUID, within blockUUIDStrings: [String], direction: ItemReorder.Direction) {
         guard canReorderPrompts else { return }
         alignPromptsToVisualSections()
@@ -1009,6 +1030,18 @@ private struct GeneralTab: View {
                         }
                         cardDivider
                     }
+                    cardRow(
+                        title: "无搜索词时排序",
+                        subtitle: "设置页顺序：位置固定，⌘1~⌘0 不漂移，可在列表里拖拽调序；使用频率：常用的自动排前。输入搜索词后都按匹配度排序"
+                    ) {
+                        Picker("", selection: $model.general.emptyQueryOrder) {
+                            Text("设置页顺序").tag(EmptyQueryOrder.manual)
+                            Text("使用频率").tag(EmptyQueryOrder.frecency)
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+                    cardDivider
                     cardRow(
                         title: "粘贴后恢复原剪贴板",
                         subtitle: "粘贴完成后按设定的延迟恢复原剪贴板内容"
@@ -1838,12 +1871,13 @@ private struct CommandsTab: View {
                     }
 
                     let visibleCmds = model.filteredCommands
-                    let visibleCmdIDs = visibleCmds.map(\.id)
                     if model.canReorderCommands, visibleCmds.count > 1 {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.up.arrow.down")
                                 .font(.system(size: 9.5, weight: .semibold))
-                            Text("拖拽或点 ↑↓ 调序（固定面板 ⌘1~⌘0）")
+                            Text(model.general.emptyQueryOrder == .manual
+                                 ? "拖拽或点 ↑↓ 调序（固定面板 ⌘1~⌘0）"
+                                 : "拖拽或点 ↑↓ 调序（面板当前按使用频率排序）")
                                 .font(.system(size: 10.5))
                                 .lineLimit(1)
                             Spacer(minLength: 4)
@@ -1866,9 +1900,10 @@ private struct CommandsTab: View {
                     }
 
                     ScrollView {
-                        VStack(spacing: 3) {
-                            ForEach(visibleCmds) { cmd in
-                                commandSidebarRow(cmd, visibleIDs: visibleCmdIDs)
+                        // 懒加载：Paste 看板条目多时只渲染可见行
+                        LazyVStack(spacing: 3) {
+                            ForEach(Array(visibleCmds.enumerated()), id: \.element.id) { index, cmd in
+                                commandSidebarRow(cmd, position: index, visibleCount: visibleCmds.count)
                             }
                         }
                         .padding(.horizontal, 8)
@@ -1936,12 +1971,11 @@ private struct CommandsTab: View {
         .buttonStyle(.plain)
     }
 
-    private func commandSidebarRow(_ cmd: CommandItem, visibleIDs: [String]) -> some View {
+    private func commandSidebarRow(_ cmd: CommandItem, position: Int, visibleCount: Int) -> some View {
         let selected = model.commandSelection == cmd.id
-        let canReorder = model.canReorderCommands && visibleIDs.count > 1
-        let pos = visibleIDs.firstIndex(of: cmd.id)
-        let isFirst = (pos ?? 0) <= 0
-        let isLast = (pos ?? 0) >= visibleIDs.count - 1
+        let canReorder = model.canReorderCommands && visibleCount > 1
+        let isFirst = position <= 0
+        let isLast = position >= visibleCount - 1
 
         let rowBody = HStack(spacing: 7) {
             if canReorder {
@@ -2017,6 +2051,7 @@ private struct CommandsTab: View {
                 rowBody
                     .onDrag {
                         model.draggingCommandID = cmd.id
+                        model.watchDragEnd()
                         return NSItemProvider(object: cmd.id as NSString)
                     }
                     .onDrop(of: [.text, .plainText], delegate: CommandRowDropDelegate(targetID: cmd.id, model: model))
@@ -2241,7 +2276,9 @@ private struct PromptsTab: View {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.up.arrow.down")
                             .font(.system(size: 9.5, weight: .semibold))
-                        Text("同组内拖拽或点 ↑↓ 调序，⌘S 保存生效")
+                        Text(model.general.emptyQueryOrder == .manual
+                             ? "同组内拖拽或点 ↑↓ 调序，⌘S 保存生效"
+                             : "同组内拖拽或点 ↑↓ 调序（面板当前按使用频率排序）")
                             .font(.system(size: 10.5))
                             .lineLimit(1)
                         Spacer()
@@ -2251,7 +2288,8 @@ private struct PromptsTab: View {
                 }
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 3) {
+                    // 懒加载：条目多时只渲染可见行；分节、分类块、行都用稳定 id，拖拽时不会错位
+                    LazyVStack(alignment: .leading, spacing: 3) {
                         // 按「提示词 / 划词动作 → 分组 → 分类」分节（spec 9.7）；搜索时只显示有命中的组并全部展开
                         let searching = !model.promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
                         ForEach(model.visiblePromptSections, id: \.section.typeGroupKey) { entry in
@@ -2449,6 +2487,7 @@ private struct PromptsTab: View {
                 rowBody
                     .onDrag {
                         model.draggingPromptID = row.id
+                        model.watchDragEnd()
                         return NSItemProvider(object: rowIDStr as NSString)
                     }
                     .onDrop(of: [.text, .plainText], delegate: PromptRowDropDelegate(targetID: row.id, model: model))
