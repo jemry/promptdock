@@ -1,6 +1,7 @@
 import AppKit
 import PromptDockCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// 设置窗口（spec 9.5）：通用、模型服务、提示词三页，保存时只重写 prompts.yaml 中有变化的段。
 @MainActor
@@ -99,8 +100,31 @@ final class SettingsModel {
     /// 自动定位的目录：打开窗口时查找一次，避免每次刷新界面都读 Obsidian 配置。
     var autoClipArchiveDir: URL?
     var autoVocabularyDir: URL = VocabularyLocator.directory(for: VocabularySettings())
+    var launchAtLogin = LaunchAtLoginController.isEnabled
+    var launchAtLoginRequiresApproval = LaunchAtLoginController.requiresApproval
+
+    func refreshLaunchAtLoginStatus() {
+        launchAtLogin = LaunchAtLoginController.isEnabled
+        launchAtLoginRequiresApproval = LaunchAtLoginController.requiresApproval
+    }
+
+    func toggleLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try LaunchAtLoginController.setEnabled(enabled)
+            refreshLaunchAtLoginStatus()
+            if enabled, launchAtLoginRequiresApproval {
+                show("已提交登录项，请在「系统设置 → 通用 → 登录项」中允许 PromptDock", error: true)
+            } else {
+                show(enabled ? "✓ 已开启开机自启" : "✓ 已关闭开机自启", error: false)
+            }
+        } catch {
+            refreshLaunchAtLoginStatus()
+            show("切换开机自启失败：\(error.localizedDescription)", error: true)
+        }
+    }
 
     func refreshAutoLocations() {
+        refreshLaunchAtLoginStatus()
         autoClipArchiveDir = ObsidianVaultLocator.locate().map { ClipNoteArchiver.defaultSubfolder(inVault: $0) }
         autoVocabularyDir = VocabularyLocator.directory(for: VocabularySettings())
     }
@@ -306,6 +330,90 @@ final class SettingsModel {
         promptSelection = visible.indices.contains(i) ? visible[i].id : visible.last?.id
     }
 
+    var draggingPromptID: UUID?
+
+    var canReorderPrompts: Bool {
+        promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    private func alignPromptsToVisualSections() {
+        prompts = PromptGroups.alignedBySectionOrder(prompts, declared: declaredGroups) { _, row in
+            Prompt(
+                id: row.id.uuidString,
+                title: row.form.title,
+                type: row.form.type,
+                group: Self.nonEmpty(row.form.group),
+                category: Self.nonEmpty(row.form.category),
+                content: ""
+            )
+        }
+    }
+
+    private func normalizedBlockKey(of row: PromptRow) -> (PromptType, String, String?) {
+        let rawGroup = Self.nonEmpty(row.form.group) ?? PromptGroups.defaultName
+        let cat = rawGroup == PromptGroups.defaultName ? nil : Self.nonEmpty(row.form.category)
+        return (row.form.type, rawGroup, cat)
+    }
+
+    func movePromptDuringDrag(to targetID: UUID) {
+        guard canReorderPrompts,
+              let srcID = draggingPromptID,
+              srcID != targetID,
+              let srcRow = prompts.first(where: { $0.id == srcID }),
+              let dstRow = prompts.first(where: { $0.id == targetID }),
+              normalizedBlockKey(of: srcRow) == normalizedBlockKey(of: dstRow) else {
+            return
+        }
+        alignPromptsToVisualSections()
+        if ItemReorder.move(
+            in: &prompts,
+            id: { $0.id.uuidString },
+            movingID: srcID.uuidString,
+            toTargetID: targetID.uuidString
+        ) {
+            show("顺序已调整，点右下角「保存全局配置 ⌘S」写入 prompts.yaml", error: false)
+        }
+    }
+
+    func finishPromptDrag() {
+        draggingPromptID = nil
+    }
+
+    private var dragEndTimer: Timer?
+
+    /// SwiftUI 没有拖拽结束回调：在列表外（编辑区、窗口外）松手时 performDrop 不会触发，
+    /// 界面顺序已变而 commands.yaml 未写。拖拽开始后轮询鼠标左键，松开即收尾；
+    /// finish 系列幂等，与 performDrop 重复调用无副作用。
+    func watchDragEnd() {
+        dragEndTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, NSEvent.pressedMouseButtons & 1 == 0 else { return }
+                self.dragEndTimer?.invalidate()
+                self.dragEndTimer = nil
+                self.finishCommandDrag()
+                self.finishPromptDrag()
+            }
+        }
+        // 拖拽期间主线程跑在 eventTracking 模式，必须加到 common 模式
+        RunLoop.main.add(timer, forMode: .common)
+        dragEndTimer = timer
+    }
+
+    func stepPrompt(_ rowID: UUID, within blockUUIDStrings: [String], direction: ItemReorder.Direction) {
+        guard canReorderPrompts else { return }
+        alignPromptsToVisualSections()
+        if ItemReorder.step(
+            in: &prompts,
+            id: { $0.id.uuidString },
+            targetID: rowID.uuidString,
+            withinVisibleIDs: blockUUIDStrings,
+            direction: direction
+        ) {
+            show("顺序已调整，点右下角「保存全局配置 ⌘S」写入 prompts.yaml", error: false)
+        }
+    }
+
     // MARK: 命令与看板
 
     /// 合并目录（编辑视图用）；commandStore 是写盘数据源。
@@ -337,6 +445,12 @@ final class SettingsModel {
     /// 重新扫描（后台执行，完成后回调，spec 16.7）。
     var onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)?
     var isRescanning = false
+    var draggingCommandID: String?
+    var commandOrderDirtyDuringDrag = false
+
+    var canReorderCommands: Bool {
+        commandQuery.trimmingCharacters(in: .whitespaces).isEmpty
+    }
 
     /// keepDirtyDraft：后台热重扫刷新列表时传 true，正在编辑且未保存的草稿（含刚新增未保存的条目）原样保留，
     /// 不被重扫冲掉；保存/手动重扫后的刷新仍按磁盘结果重置草稿。
@@ -357,6 +471,54 @@ final class SettingsModel {
             commandSelection = commandRows.first(where: { !$0.hidden })?.id ?? commandRows.first?.id
         }
         syncCommandDraft()
+    }
+
+    func moveCommandDuringDrag(to targetID: String) {
+        guard canReorderCommands,
+              let srcID = draggingCommandID,
+              srcID != targetID else { return }
+        if ItemReorder.move(in: &commandRows, id: \.id, movingID: srcID, toTargetID: targetID) {
+            commandOrderDirtyDuringDrag = true
+        }
+    }
+
+    func finishCommandDrag() {
+        draggingCommandID = nil
+        guard commandOrderDirtyDuringDrag else { return }
+        commandOrderDirtyDuringDrag = false
+        persistCommandOrder()
+    }
+
+    func stepCommand(_ targetID: String, direction: ItemReorder.Direction) {
+        guard canReorderCommands else { return }
+        let visibleIDs = filteredCommands.map(\.id)
+        guard ItemReorder.step(
+            in: &commandRows,
+            id: \.id,
+            targetID: targetID,
+            withinVisibleIDs: visibleIDs,
+            direction: direction
+        ) else { return }
+        persistCommandOrder()
+    }
+
+    private func persistCommandOrder() {
+        let orderedIDs = commandRows.map(\.id)
+        if let error = onCommandEdits?([.setOrder(orderedIDs)]) {
+            show(error, error: true)
+            return
+        }
+        commandStore.order = CommandStore.sanitizeOrder(orderedIDs)
+        show("✓ 命令排序已保存（面板与 ⌘1~⌘0 立即生效）", error: false)
+    }
+
+    func resetCommandOrder() {
+        if let error = onCommandEdits?([.setOrder([])]) {
+            show(error, error: true)
+            return
+        }
+        commandStore.order = []
+        show("✓ 已恢复默认命令排序", error: false)
     }
 
     func rescanAndSyncCommands() {
@@ -759,6 +921,9 @@ struct SettingsView: View {
         }
         .frame(minWidth: 880, minHeight: 580)
         .tint(GlassTheme.emerald)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshLaunchAtLoginStatus()
+        }
     }
 
     private func topTabButton(_ tab: SettingsTab, label: String) -> some View {
@@ -793,9 +958,30 @@ private struct GeneralTab: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                // 1. 全局快捷键与上屏安全
-                sectionHeader("全局快捷键与上屏安全")
+                // 1. 启动、全局快捷键与上屏安全
+                sectionHeader("启动、全局快捷键与上屏安全")
                 SettingsWhiteCard {
+                    cardRow(
+                        title: "开机自启",
+                        subtitle: model.launchAtLoginRequiresApproval
+                            ? "需在系统设置中批准，请点右侧按钮在「登录项」中打开 PromptDock"
+                            : "登录 macOS 时自动在菜单栏后台启动（与菜单栏开关同步，切换立即生效）"
+                    ) {
+                        HStack(spacing: 8) {
+                            if model.launchAtLoginRequiresApproval {
+                                GlassActionButton(title: "打开登录项设置") {
+                                    LaunchAtLoginController.openSystemLoginItemsSettings()
+                                }
+                            }
+                            Toggle("开启", isOn: Binding(
+                                get: { model.launchAtLogin },
+                                set: { model.toggleLaunchAtLogin($0) }
+                            ))
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                        }
+                    }
+                    cardDivider
                     cardRow(
                         title: "提示词面板",
                         subtitle: "按下组合键直接录制，Esc 取消"
@@ -844,6 +1030,18 @@ private struct GeneralTab: View {
                         }
                         cardDivider
                     }
+                    cardRow(
+                        title: "无搜索词时排序",
+                        subtitle: "设置页顺序：位置固定，⌘1~⌘0 不漂移，可在列表里拖拽调序；使用频率：常用的自动排前。输入搜索词后都按匹配度排序"
+                    ) {
+                        Picker("", selection: $model.general.emptyQueryOrder) {
+                            Text("设置页顺序").tag(EmptyQueryOrder.manual)
+                            Text("使用频率").tag(EmptyQueryOrder.frecency)
+                        }
+                        .labelsHidden()
+                        .frame(width: 120)
+                    }
+                    cardDivider
                     cardRow(
                         title: "粘贴后恢复原剪贴板",
                         subtitle: "粘贴完成后按设定的延迟恢复原剪贴板内容"
@@ -1550,26 +1748,32 @@ private struct CommandsTab: View {
                 .background((status.schemaMismatch ? Color.red : Color.orange).opacity(0.12))
             }
 
-            // 顶部自动扫描源开关条（单行不折行）
-            HStack(spacing: 12) {
-                Text("自动扫描源：")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(GlassTheme.ink)
-                    .fixedSize(horizontal: true, vertical: false)
-                Toggle("~/.zshrc（跳过密钥）", isOn: $model.general.scanZshrc)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 12))
-                    .fixedSize(horizontal: true, vertical: false)
-                Toggle("~/scripts & ~/.local/bin", isOn: $model.general.scanScripts)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 12))
-                    .fixedSize(horizontal: true, vertical: false)
-                Toggle("Paste 收藏看板", isOn: $model.general.scanPastePinboards)
-                    .toggleStyle(.checkbox)
-                    .font(.system(size: 12))
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Spacer()
+            // 顶部自动扫描源开关条（紧凑单行，880pt 最小窗宽下不溢出）
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        Text("扫描源：")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GlassTheme.ink)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Toggle("~/.zshrc", isOn: $model.general.scanZshrc)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("扫描 ~/.zshrc 中的 alias 与函数（自动跳过密钥）")
+                        Toggle("~/scripts & bin", isOn: $model.general.scanScripts)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("扫描 ~/scripts 与 ~/.local/bin 可执行脚本及 README")
+                        Toggle("Paste 看板", isOn: $model.general.scanPastePinboards)
+                            .toggleStyle(.checkbox)
+                            .font(.system(size: 12))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("只读扫描 Paste 收藏看板（仅存内存）")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 // 顶栏单行不折行，窗口最小宽度 880 下放不下文字按钮，只显示图标与路径数，说明放在悬停提示里
                 let pathSeparators = ",，;；\n"
@@ -1581,15 +1785,16 @@ private struct CommandsTab: View {
                 }
                 .help("自定义扫描路径：额外的 Shell 配置文件与脚本目录")
                 let visibleCount = model.commandRows.filter { !$0.hidden }.count
-                GlassActionButton(title: "↻ 立即重扫 (\(visibleCount)条)") {
+                GlassActionButton(title: "↻ 重扫 (\(visibleCount))") {
                     model.rescanAndSyncCommands()
                 }
-                GlassActionButton(title: "＋ 新增自定义命令", primary: true) {
+                GlassActionButton(title: "＋ 新增命令", primary: true) {
                     model.addCustomCommand()
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .padding(.vertical, 9)
+            .frame(maxWidth: .infinity)
             .background(GlassTheme.cardBg.opacity(0.85))
 
             if model.showCustomScanPaths {
@@ -1665,14 +1870,48 @@ private struct CommandsTab: View {
                         .padding(.horizontal, 10)
                     }
 
+                    let visibleCmds = model.filteredCommands
+                    if model.canReorderCommands, visibleCmds.count > 1 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.arrow.down")
+                                .font(.system(size: 9.5, weight: .semibold))
+                            Text(model.general.emptyQueryOrder == .manual
+                                 ? "拖拽或点 ↑↓ 调序（固定面板 ⌘1~⌘0）"
+                                 : "拖拽或点 ↑↓ 调序（面板当前按使用频率排序）")
+                                .font(.system(size: 10.5))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            if !model.commandStore.order.isEmpty {
+                                Button {
+                                    model.resetCommandOrder()
+                                } label: {
+                                    Text("默认序")
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(GlassTheme.emeraldDark)
+                                }
+                                .buttonStyle(.plain)
+                                .help("清除手动排序，恢复按自定义 → Shell → Paste 的默认顺序")
+                            }
+                        }
+                        .foregroundStyle(GlassTheme.inkSub)
+                        .padding(.horizontal, 12)
+                    }
+
                     ScrollView {
-                        VStack(spacing: 3) {
-                            ForEach(model.filteredCommands) { cmd in
-                                commandSidebarRow(cmd)
+                        // 懒加载：Paste 看板条目多时只渲染可见行
+                        LazyVStack(spacing: 3) {
+                            ForEach(Array(visibleCmds.enumerated()), id: \.element.id) { index, cmd in
+                                commandSidebarRow(cmd, position: index, visibleCount: visibleCmds.count)
                             }
                         }
                         .padding(.horizontal, 8)
                         .padding(.bottom, 10)
+                    }
+                    .onDrop(of: [.text, .plainText], isTargeted: nil) { _ in
+                        model.finishCommandDrag()
+                        return true
                     }
                 }
                 .frame(width: 295)
@@ -1732,11 +1971,19 @@ private struct CommandsTab: View {
         .buttonStyle(.plain)
     }
 
-    private func commandSidebarRow(_ cmd: CommandItem) -> some View {
+    private func commandSidebarRow(_ cmd: CommandItem, position: Int, visibleCount: Int) -> some View {
         let selected = model.commandSelection == cmd.id
-        return Button {
-            model.selectCommand(cmd.id)
-        } label: {
+        let canReorder = model.canReorderCommands && visibleCount > 1
+        let isFirst = position <= 0
+        let isLast = position >= visibleCount - 1
+
+        let rowBody = HStack(spacing: 7) {
+            if canReorder {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub.opacity(selected ? 0.85 : 0.45))
+                    .frame(width: 11)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Circle().fill(GlassTheme.dotColor(for: cmd.category)).frame(width: 7, height: 7)
@@ -1744,9 +1991,19 @@ private struct CommandsTab: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(cmd.hidden ? GlassTheme.inkSub : GlassTheme.ink)
                         .lineLimit(1)
-                    Spacer()
+                    Spacer(minLength: 4)
                     if cmd.hidden {
                         Image(systemName: "eye.slash").font(.system(size: 10.5)).foregroundStyle(GlassTheme.inkSub)
+                    }
+                    if selected, canReorder {
+                        HStack(spacing: 2) {
+                            reorderStepButton(systemName: "chevron.up", disabled: isFirst, help: "上移一位") {
+                                model.stepCommand(cmd.id, direction: .up)
+                            }
+                            reorderStepButton(systemName: "chevron.down", disabled: isLast, help: "下移一位") {
+                                model.stepCommand(cmd.id, direction: .down)
+                            }
+                        }
                     }
                 }
                 Text(cmd.sensitive ? "🔒 敏感凭据 · \(cmd.sourceLabel)"
@@ -1755,20 +2012,84 @@ private struct CommandsTab: View {
                     .foregroundStyle(GlassTheme.inkSub)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? GlassTheme.cardBg : Color.clear)
-                    .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
-            )
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? GlassTheme.cardBg : Color.clear)
+                .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.selectCommand(cmd.id)
+        }
+        .contextMenu {
+            if canReorder {
+                Button("⇈ 移到最前") { model.stepCommand(cmd.id, direction: .top) }
+                    .disabled(isFirst)
+                Button("↑ 上移一位") { model.stepCommand(cmd.id, direction: .up) }
+                    .disabled(isFirst)
+                Button("↓ 下移一位") { model.stepCommand(cmd.id, direction: .down) }
+                    .disabled(isLast)
+                Button("⇊ 移到最后") { model.stepCommand(cmd.id, direction: .bottom) }
+                    .disabled(isLast)
+                if !model.commandStore.order.isEmpty {
+                    Divider()
+                    Button("↺ 恢复默认命令排序") { model.resetCommandOrder() }
+                }
+            }
+        }
+
+        return Group {
+            if canReorder {
+                rowBody
+                    .onDrag {
+                        model.draggingCommandID = cmd.id
+                        model.watchDragEnd()
+                        return NSItemProvider(object: cmd.id as NSString)
+                    }
+                    .onDrop(of: [.text, .plainText], delegate: CommandRowDropDelegate(targetID: cmd.id, model: model))
+            } else {
+                rowBody
+            }
+        }
+    }
+
+    private func reorderStepButton(systemName: String, disabled: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(disabled ? GlassTheme.inkSub.opacity(0.3) : GlassTheme.emeraldDark)
+                .frame(width: 18, height: 18)
+                .background(Color.primary.opacity(disabled ? 0.02 : 0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+}
+
+private struct CommandRowDropDelegate: DropDelegate {
+    let targetID: String
+    let model: SettingsModel
+
+    func dropEntered(info: DropInfo) {
+        model.moveCommandDuringDrag(to: targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        model.finishCommandDrag()
+        return true
     }
 }
 
@@ -1951,23 +2272,39 @@ private struct PromptsTab: View {
                     .padding(.horizontal, 10)
                 }
 
+                if model.canReorderPrompts, model.prompts.count > 1 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(model.general.emptyQueryOrder == .manual
+                             ? "同组内拖拽或点 ↑↓ 调序，⌘S 保存生效"
+                             : "同组内拖拽或点 ↑↓ 调序（面板当前按使用频率排序）")
+                            .font(.system(size: 10.5))
+                            .lineLimit(1)
+                        Spacer()
+                    }
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .padding(.horizontal, 12)
+                }
+
                 ScrollView {
+                    // 懒加载：条目多时只渲染可见行；分节、分类块、行都用稳定 id，拖拽时不会错位
                     LazyVStack(alignment: .leading, spacing: 3) {
                         // 按「提示词 / 划词动作 → 分组 → 分类」分节（spec 9.7）；搜索时只显示有命中的组并全部展开
                         let searching = !model.promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
-                        ForEach(Array(model.visiblePromptSections.enumerated()), id: \.offset) { _, entry in
+                        ForEach(model.visiblePromptSections, id: \.section.typeGroupKey) { entry in
                             let section = entry.section
-                            let key = SettingsModel.sectionKey(type: section.type, group: section.group)
+                            let key = section.typeGroupKey
                             let collapsed = !searching && model.collapsedPromptSections.contains(key)
                             sectionHeader(section, collapsed: collapsed, key: key)
                             if !collapsed {
-                                ForEach(Array(section.blocks.enumerated()), id: \.offset) { _, block in
+                                ForEach(section.blocks, id: \.blockKey) { block in
                                     if let category = block.category {
                                         categoryHeader(category, group: section.group)
                                     }
                                     ForEach(block.ids, id: \.self) { id in
                                         if let uuid = UUID(uuidString: id), let row = entry.rows[uuid] {
-                                            promptSidebarRow(row)
+                                            promptSidebarRow(row, blockIDs: block.ids)
                                         }
                                     }
                                 }
@@ -1976,6 +2313,10 @@ private struct PromptsTab: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.bottom, 6)
+                }
+                .onDrop(of: [.text, .plainText], isTargeted: nil) { _ in
+                    model.finishPromptDrag()
+                    return true
                 }
 
                 Rectangle().fill(GlassTheme.divider).frame(height: 1)
@@ -2069,12 +2410,22 @@ private struct PromptsTab: View {
         .padding(.top, 4)
     }
 
-    private func promptSidebarRow(_ row: PromptRow) -> some View {
+    private func promptSidebarRow(_ row: PromptRow, blockIDs: [String]) -> some View {
         let selected = model.promptSelection == row.id
         let isAction = row.form.type == .action
-        return Button {
-            model.promptSelection = row.id
-        } label: {
+        let rowIDStr = row.id.uuidString
+        let canReorder = model.canReorderPrompts && blockIDs.count > 1
+        let pos = blockIDs.firstIndex(of: rowIDStr)
+        let isFirst = (pos ?? 0) <= 0
+        let isLast = (pos ?? 0) >= blockIDs.count - 1
+
+        let rowBody = HStack(spacing: 7) {
+            if canReorder {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub.opacity(selected ? 0.85 : 0.45))
+                    .frame(width: 11)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Circle()
@@ -2084,27 +2435,105 @@ private struct PromptsTab: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(GlassTheme.ink)
                         .lineLimit(1)
-                    Spacer()
+                    Spacer(minLength: 4)
+                    if selected, canReorder {
+                        HStack(spacing: 2) {
+                            promptStepButton(systemName: "chevron.up", disabled: isFirst, help: "上移一位") {
+                                model.stepPrompt(row.id, within: blockIDs, direction: .up)
+                            }
+                            promptStepButton(systemName: "chevron.down", disabled: isLast, help: "下移一位") {
+                                model.stepPrompt(row.id, within: blockIDs, direction: .down)
+                            }
+                        }
+                    }
                 }
                 Text(row.form.id)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(GlassTheme.inkSub)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(selected ? GlassTheme.cardBg : Color.clear)
-                    .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
-            )
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? GlassTheme.cardBg : Color.clear)
+                .shadow(color: selected ? .black.opacity(0.05) : .clear, radius: 2, y: 1)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(selected ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.promptSelection = row.id
+        }
+        .contextMenu {
+            if canReorder {
+                Button("⇈ 移到本组最前") { model.stepPrompt(row.id, within: blockIDs, direction: .top) }
+                    .disabled(isFirst)
+                Button("↑ 上移一位") { model.stepPrompt(row.id, within: blockIDs, direction: .up) }
+                    .disabled(isFirst)
+                Button("↓ 下移一位") { model.stepPrompt(row.id, within: blockIDs, direction: .down) }
+                    .disabled(isLast)
+                Button("⇊ 移到本组最后") { model.stepPrompt(row.id, within: blockIDs, direction: .bottom) }
+                    .disabled(isLast)
+            }
+        }
+
+        return Group {
+            if canReorder {
+                rowBody
+                    .onDrag {
+                        model.draggingPromptID = row.id
+                        model.watchDragEnd()
+                        return NSItemProvider(object: rowIDStr as NSString)
+                    }
+                    .onDrop(of: [.text, .plainText], delegate: PromptRowDropDelegate(targetID: row.id, model: model))
+            } else {
+                rowBody
+            }
+        }
+    }
+
+    private func promptStepButton(systemName: String, disabled: Bool, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 9.5, weight: .bold))
+                .foregroundStyle(disabled ? GlassTheme.inkSub.opacity(0.3) : GlassTheme.emeraldDark)
+                .frame(width: 18, height: 18)
+                .background(Color.primary.opacity(disabled ? 0.02 : 0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(help)
+    }
+}
+
+private extension PromptSection {
+    var typeGroupKey: String { "\(type.rawValue):\(group)" }
+}
+
+private extension PromptSection.Block {
+    var blockKey: String { category.map { "cat:\($0)" } ?? "__uncat__" }
+}
+
+private struct PromptRowDropDelegate: DropDelegate {
+    let targetID: UUID
+    let model: SettingsModel
+
+    func dropEntered(info: DropInfo) {
+        model.movePromptDuringDrag(to: targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        model.finishPromptDrag()
+        return true
     }
 }
 

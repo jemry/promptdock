@@ -52,6 +52,8 @@ final class PanelModel {
     private(set) var commandsEnabled = false
     /// ⌘K 生成命令开关（spec 16.1）。
     private(set) var aiGenerateEnabled = false
+    /// 无搜索词时的排序（spec 7.3）：manual 严格按设置页顺序，frecency 按使用频率。
+    var emptyQueryOrder: EmptyQueryOrder = .manual
     /// 开启时的顶层页（spec 16.3）。
     static let visibleDomains: [PaletteDomain] = [.commands, .actions, .prompts]
     var hostAppName: String = "当前应用"
@@ -668,15 +670,19 @@ final class PanelModel {
 
         switch domain {
         case .actions:
-            let visible = allPrompts.filter { $0.type == .action }
+            let preserve = emptyQueryOrder == .manual
+            let actions = allPrompts.filter { $0.type == .action }
+            // 只有「空查询 + 按设置页顺序」才需要对齐分节：有查询或按频率时排序比较器是全序，输入顺序不影响结果
+            let visible = preserve && (isInputFallbackMode || Matcher.isEmptyQuery(query))
+                ? PromptGroups.alignedWithSections(actions) : actions
             if isInputFallbackMode {
                 let keep = selected?.prompt.id
-                results = Matcher.rank(prompts: visible, frecency: frecency, query: "")
+                results = Matcher.rank(prompts: visible, frecency: frecency, query: "", preserveOrderWhenEmpty: preserve)
                 refreshRowIndices()
                 selection = keep.flatMap { id in results.firstIndex { $0.prompt.id == id } } ?? 0
                 syncSelectedCommandState()
             } else {
-                results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
+                results = Matcher.rank(prompts: visible, frecency: frecency, query: query, preserveOrderWhenEmpty: preserve)
                 refreshRowIndices()
                 selection = 0
                 syncSelectedCommandState()
@@ -696,7 +702,15 @@ final class PanelModel {
                 filteredCmds = commandItems.filter { $0.category == selectedCommandSubcat }
             }
             let virtualPrompts = filteredCmds.map { $0.toVirtualPrompt() }
-            var ranked = Matcher.rank(prompts: virtualPrompts, frecency: frecency, query: query, skipContentIDs: sensitiveCommandIDs)
+            // 「🔥 常用」芯片始终按频率；其余按设置（spec 7.3）
+            let useFrecencyOnEmpty = selectedCommandSubcat == "🔥 常用" || emptyQueryOrder == .frecency
+            var ranked = Matcher.rank(
+                prompts: virtualPrompts,
+                frecency: frecency,
+                query: query,
+                skipContentIDs: sensitiveCommandIDs,
+                preserveOrderWhenEmpty: !useFrecencyOnEmpty
+            )
 
             if !query.isEmpty && ranked.isEmpty {
                 if selectedCommandSubcat != "all" {
@@ -721,7 +735,11 @@ final class PanelModel {
             requestScroll(to: "__LIST_TOP__")
 
         case .prompts:
-            let visible = allPrompts.filter { $0.type == .snippet }
+            let preserve = emptyQueryOrder == .manual
+            let snippets = allPrompts.filter { $0.type == .snippet }
+            // 对齐分节不改变分组 tab 与分类顺序（都按首现），只在需要保序时做
+            let visible = preserve && Matcher.isEmptyQuery(query)
+                ? PromptGroups.alignedWithSections(snippets, declared: declaredGroups) : snippets
             groupTabs = PromptGroups.tabs(of: visible, favorites: favorites, declared: declaredGroups)
             if !groupTabs.contains(activeGroup) { activeGroup = PromptGroups.defaultName }
             groupCategories = PromptGroups.categories(of: visible, group: activeGroup,
@@ -734,7 +752,7 @@ final class PanelModel {
             } else {
                 scoped = PromptGroups.filter(visible, group: activeGroup, category: activeCategory)
             }
-            let ranked = Matcher.rank(prompts: scoped, frecency: frecency, query: query)
+            let ranked = Matcher.rank(prompts: scoped, frecency: frecency, query: query, preserveOrderWhenEmpty: preserve)
             if !query.isEmpty, ranked.isEmpty, hasGroups {
                 results = Matcher.rank(prompts: visible, frecency: frecency, query: query)
                 fallbackActive = !results.isEmpty

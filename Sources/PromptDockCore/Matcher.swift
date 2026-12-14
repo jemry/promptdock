@@ -31,13 +31,20 @@ public enum Matcher {
 
     // MARK: - 排序
 
-    public static func rank(prompts: [Prompt], frecency: [String: Double], query: String, skipContentIDs: Set<String> = []) -> [RankedPrompt] {
+    public static func rank(
+        prompts: [Prompt],
+        frecency: [String: Double],
+        query: String,
+        skipContentIDs: Set<String> = [],
+        preserveOrderWhenEmpty: Bool = true
+    ) -> [RankedPrompt] {
         let q = normalize(query)
 
         if q.isEmpty {
-            return prompts
-                .map { RankedPrompt(prompt: $0, score: frecency[$0.id] ?? 0, matchScore: 0, frecency: frecency[$0.id] ?? 0) }
-                .sorted(by: ordered)
+            let items = prompts.map {
+                RankedPrompt(prompt: $0, score: frecency[$0.id] ?? 0, matchScore: 0, frecency: frecency[$0.id] ?? 0)
+            }
+            return preserveOrderWhenEmpty ? items : items.sorted(by: ordered)
         }
 
         let matched: [(Prompt, Double)] = prompts.compactMap { prompt in
@@ -165,6 +172,11 @@ public enum Matcher {
             i = start + 1
         }
         return best
+    }
+
+    /// 与 `rank` 判断「查询为空」的口径一致（去首尾空白后为空）。
+    public static func isEmptyQuery(_ s: String) -> Bool {
+        normalize(s).isEmpty
     }
 
     private static func normalize(_ s: String) -> String {

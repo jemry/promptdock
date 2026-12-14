@@ -82,6 +82,8 @@ public struct GeneralForm: Sendable, Equatable {
     public var smartDispatch: Bool
     /// ⌥Space 普通打开时落在的顶层页（spec 16.3）；prompts = 历史默认。
     public var panelDefaultPage: PanelPage
+    /// 面板无搜索词时的排序（spec 7.3）。
+    public var emptyQueryOrder: EmptyQueryOrder
     public var restoreClipboard: Bool
     public var restoreDelayMs: Int
     public var effort: String
@@ -115,6 +117,7 @@ public struct GeneralForm: Sendable, Equatable {
         commandPanel = s.hotkeys.commandPanel ?? ""
         smartDispatch = s.hotkeys.smartDispatch
         panelDefaultPage = s.panel.defaultPage ?? .prompts
+        emptyQueryOrder = s.panel.emptyQueryOrder
         restoreClipboard = s.paste.restoreClipboard
         restoreDelayMs = s.paste.restoreDelayMs
         effort = s.llm.effort
@@ -183,6 +186,7 @@ public struct GeneralForm: Sendable, Equatable {
         s.hotkeys.smartDispatch = smartDispatch
         // 提示词库是历史默认，选它不落盘，保持配置整洁
         s.panel.defaultPage = panelDefaultPage == .prompts ? nil : panelDefaultPage
+        s.panel.emptyQueryOrder = emptyQueryOrder
         s.paste.restoreClipboard = restoreClipboard
         s.paste.restoreDelayMs = restoreDelayMs
         s.llm.effort = effort
