@@ -14,6 +14,13 @@ import Testing
         #expect(PanelKeyRouter.command(keyCode: 123, commandKey: false, hasMarkedText: false) == .back)
     }
 
+    @Test func optionReturnPassesThroughForNewline() {
+        // ⌥↩ 交给输入框插入换行（spec 9.2，2026-12-15）；此前忽略 ⌥，⌥↩ 会被当作 ↩ 直接执行
+        #expect(PanelKeyRouter.command(keyCode: 36, commandKey: false, optionKey: true, hasMarkedText: false) == nil)
+        #expect(PanelKeyRouter.command(keyCode: 76, commandKey: false, optionKey: true, hasMarkedText: false) == nil)
+        #expect(PanelKeyRouter.command(keyCode: 36, commandKey: false, optionKey: false, hasMarkedText: false) == .paste)
+    }
+
     @Test func ignoresOtherKeys() {
         #expect(PanelKeyRouter.command(keyCode: 0, commandKey: false, hasMarkedText: false) == nil)
         // → 和 ↑↑ 之外的方向键不映射，避免误触

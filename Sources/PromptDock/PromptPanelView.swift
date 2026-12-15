@@ -138,12 +138,15 @@ struct PromptPanelView: View {
     // MARK: - 1. 顶部 22pt 无框大字搜索栏
 
     private var topSearchRow: some View {
-        HStack(spacing: 11) {
+        // 粘贴多行内容（输入回退模式下常见）时单行输入框会把文字垂直居中挤压、首行被裁掉：
+        // 改为纵向可增长，最多 5 行后内部滚动；图标与清除按钮对齐首行
+        HStack(alignment: .firstTextBaseline, spacing: 11) {
             Image(systemName: model.isGeneratingAI ? "sparkles" : "magnifyingglass")
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(model.isGeneratingAI ? GlassTheme.emerald : Color.black.opacity(0.42))
 
-            TextField(placeholderText, text: $model.query)
+            TextField(placeholderText, text: $model.query, axis: .vertical)
+                .lineLimit(1...5)
                 .textFieldStyle(.plain)
                 .font(.system(size: 21, weight: .regular))
                 .foregroundStyle(GlassTheme.ink)

@@ -29,7 +29,8 @@ public enum PanelKeyRouter {
 
     /// - Parameter hasMarkedText: 输入法是否正在组字。组字时所有按键交给输入法处理。
     public static func command(keyCode: UInt16, commandKey: Bool, controlKey: Bool = false,
-                               shiftKey: Bool = false, hasMarkedText: Bool) -> PanelCommand? {
+                               shiftKey: Bool = false, optionKey: Bool = false,
+                               hasMarkedText: Bool) -> PanelCommand? {
         guard !hasMarkedText else { return nil }
         if keyCode == 43, commandKey || controlKey { return .openSettings }   // 逗号
         if keyCode == 2, commandKey, !controlKey { return .toggleFavorite }   // ⌘D 收藏
@@ -45,6 +46,8 @@ public enum PanelKeyRouter {
             // ⌘1–⌘9、⌘0 直选（0 = 第 10 条）；裸数字键是输入内容，放行给输入框（spec 8.1，2026-12-10）
             return .select(digit + 1)
         }
+        // ⌥↩ 放行给输入框插入换行（spec 9.2）。不能写成 `case 36, 76 where …`：where 只约束最后一个模式
+        if keyCode == 36 || keyCode == 76, optionKey, !commandKey { return nil }
         switch keyCode {
         case 126: return .moveUp
         case 125: return .moveDown
