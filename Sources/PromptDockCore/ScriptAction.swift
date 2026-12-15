@@ -99,6 +99,11 @@ public enum ScriptGenerator {
     4. 只输出代码，放在一个 ```javascript 代码块里，不要解释。
     """
 
+    /// 生成脚本用默认服务及其默认模型。
+    public static func resolveTarget(settings: Settings) throws(LLMError) -> LLMTarget {
+        try LLMTargetResolver.resolve(prompt: Prompt(id: "", title: "", content: ""), settings: settings)
+    }
+
     public static func buildPrompts(description: String) -> (system: String, user: String) {
         (systemPrompt, "需求：\n" + description.trimmingCharacters(in: .whitespacesAndNewlines))
     }

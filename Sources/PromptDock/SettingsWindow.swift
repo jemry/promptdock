@@ -731,6 +731,118 @@ final class SettingsModel {
         }
     }
 
+    // MARK: 脚本动作（spec 9.10）：生成与试运行，状态按条目隔离
+
+    struct ScriptLab: Equatable {
+        var generating = false
+        var status: String?
+        var isError = false
+        var sample = ""
+        var result: String?
+        var resultIsError = false
+    }
+    var scriptLabs: [UUID: ScriptLab] = [:]
+    private var scriptTasks: [UUID: Task<Void, Never>] = [:]
+
+    /// 把需求描述发给默认服务（已保存的配置），生成的脚本覆盖脚本框。只发描述，不发示例输入。
+    func generateScript(rowID: UUID) {
+        guard let i = prompts.firstIndex(where: { $0.id == rowID }), scriptLabs[rowID]?.generating != true else { return }
+        let description = prompts[i].form.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !description.isEmpty else {
+            scriptLabs[rowID, default: ScriptLab()].status = "先在「需求描述」里写清楚要怎么处理文本"
+            scriptLabs[rowID, default: ScriptLab()].isError = true
+            return
+        }
+        let settings = base.settings
+        let (system, user) = ScriptGenerator.buildPrompts(description: description)
+        let target: LLMTarget
+        let request: URLRequest
+        do {
+            target = try ScriptGenerator.resolveTarget(settings: settings)
+            // 设置窗口是可交互窗口，readAPIKey 触发的钥匙串授权框可正常输入
+            request = try LLMRequestBuilder.build(
+                RenderedAction(system: system, userMessage: user, output: .show), target: target,
+                apiKey: KeychainStore.readAPIKey(provider: target.provider.name), defaultEffort: settings.llm.effort)
+        } catch {
+            scriptLabs[rowID, default: ScriptLab()].status = "无法生成：\(error.localizedDescription)"
+            scriptLabs[rowID, default: ScriptLab()].isError = true
+            return
+        }
+        var lab = scriptLabs[rowID] ?? ScriptLab()
+        lab.generating = true
+        lab.isError = false
+        let provider = target.provider
+        lab.status = "正在请 \(provider.name) · \(target.model) 生成脚本…"
+        scriptLabs[rowID] = lab
+        let started = Date()
+        Log.info("生成脚本：描述 \(description.count) 字，服务 \(provider.name) · \(target.model)")
+        scriptTasks[rowID] = Task { @MainActor [weak self] in
+            var output = ""
+            var failure: String?
+            do {
+                let stream = LLMClient.stream(request, protocol: provider.protocolType) {
+                    LLMClient.sessionConfiguration(proxy: settings.network.proxy)
+                }
+                for try await event in stream {
+                    switch event {
+                    case .text(let chunk): output += chunk
+                    case .error(let type, let message): throw LLMError("模型返回错误：\(message.isEmpty ? type : message)")
+                    default: break
+                    }
+                }
+            } catch {
+                failure = error.localizedDescription
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.scriptTasks[rowID] = nil
+            self.scriptLabs[rowID, default: ScriptLab()].generating = false
+            let seconds = String(format: "%.1fs", Date().timeIntervalSince(started))
+            if failure == nil {
+                do {
+                    let script = try ScriptGenerator.parse(output)
+                    if let j = self.prompts.firstIndex(where: { $0.id == rowID }) {
+                        self.prompts[j].form.script = script
+                    }
+                    self.scriptLabs[rowID, default: ScriptLab()].status = "已生成（\(seconds)），先试运行确认，再保存"
+                    self.scriptLabs[rowID, default: ScriptLab()].isError = false
+                    Log.info("生成脚本完成：\(script.count) 字，耗时 \(seconds)")
+                    return
+                } catch {
+                    failure = "模型没有返回 transform 函数，可以把需求写得更具体后重试"
+                }
+            }
+            self.scriptLabs[rowID, default: ScriptLab()].status = "生成失败：\(failure ?? "")"
+            self.scriptLabs[rowID, default: ScriptLab()].isError = true
+            Log.error("生成脚本失败，耗时 \(seconds)")
+        }
+    }
+
+    /// 用示例输入在本地试运行当前脚本框里的代码（未保存也可以）。
+    func testScript(rowID: UUID) {
+        guard let i = prompts.firstIndex(where: { $0.id == rowID }) else { return }
+        let script = prompts[i].form.script
+        let sample = scriptLabs[rowID]?.sample ?? ""
+        Task { @MainActor [weak self] in
+            let started = Date()
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { () throws(ScriptError) -> String in try ScriptRunner.run(script: script, input: sample) }
+            }.value
+            guard let self else { return }
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            switch result {
+            case .success(let text):
+                self.scriptLabs[rowID, default: ScriptLab()].result = text
+                self.scriptLabs[rowID, default: ScriptLab()].resultIsError = false
+                self.scriptLabs[rowID, default: ScriptLab()].status = "试运行成功 · \(ms)ms · 输出 \(text.count) 字"
+                self.scriptLabs[rowID, default: ScriptLab()].isError = false
+            case .failure(let error):
+                self.scriptLabs[rowID, default: ScriptLab()].result = error.localizedDescription
+                self.scriptLabs[rowID, default: ScriptLab()].resultIsError = true
+                self.scriptLabs[rowID, default: ScriptLab()].status = nil
+            }
+        }
+    }
+
     /// 预设模板一键套用（localhost 本机模型与 GLM/DeepSeek 云端通道）。
     func applyPreset(_ preset: ProviderPreset) {
         guard let i = selectedIndex else { return }
@@ -2582,6 +2694,33 @@ private struct PromptDetailPane: View {
                 }
 
                 if row.form.type == .action {
+                    pField("处理方式") {
+                        Picker("", selection: form.usesScript) {
+                            Text("🤖 调用模型").tag(false)
+                            Text("⚙︎ 本地脚本").tag(true)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 300)
+                    }
+                }
+
+                if row.form.type == .action, row.form.usesScript {
+                    pField("结果输出处理") {
+                        Picker("", selection: form.output) {
+                            Text("默认（替换选区）").tag(OutputMode?.none)
+                            Text("面板内展示").tag(OutputMode?.some(.show))
+                            Text("替换原选区").tag(OutputMode?.some(.replace))
+                            Text("复制到剪贴板").tag(OutputMode?.some(.copy))
+                            // 从模型动作切过来时保留原值，保存时按默认处理（spec 9.10）
+                            if let o = row.form.output, !o.isSupportedByScript {
+                                Text("\(o.rawValue)（脚本不支持，按默认）").tag(OutputMode?.some(o))
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(maxWidth: 300)
+                    }
+                } else if row.form.type == .action {
                     HStack(spacing: 12) {
                         pField("模型服务通道") {
                             Picker("", selection: form.provider) {
@@ -2669,7 +2808,7 @@ private struct PromptDetailPane: View {
                     }
                 }
 
-                if row.form.type == .action {
+                if row.form.type == .action, !row.form.usesScript {
                     pField("System 指令（可选）") {
                         TextEditor(text: form.system)
                             .font(.system(size: 12.5, design: .monospaced))
@@ -2680,14 +2819,20 @@ private struct PromptDetailPane: View {
                     }
                 }
 
-                pField(row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
+                let isScript = row.form.type == .action && row.form.usesScript
+                pField(isScript ? "需求描述（✨ 生成脚本时发给默认服务，也作为说明保存）"
+                       : row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
                        : "内容（{{说明}} 是占位符：粘贴后光标停在第一个占位符并选中它）") {
                     TextEditor(text: form.content)
                         .font(.system(size: 12.5, design: .monospaced))
-                        .frame(minHeight: 160)
+                        .frame(minHeight: isScript ? 60 : 160)
                         .padding(4)
                         .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                }
+
+                if isScript {
+                    ScriptLabSection(model: model, rowID: row.id, script: form.script)
                 }
 
                 Text("提示：编辑完成后点窗口右下角「保存全局配置 ⌘S」统一落盘生效。")
@@ -2706,6 +2851,128 @@ private struct PromptDetailPane: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - 脚本动作：生成、编辑、试运行（spec 9.10）
+
+private struct ScriptLabSection: View {
+    @Bindable var model: SettingsModel
+    let rowID: UUID
+    @Binding var script: String
+
+    private var lab: SettingsModel.ScriptLab { model.scriptLabs[rowID] ?? .init() }
+    private var sample: Binding<String> {
+        Binding(get: { model.scriptLabs[rowID]?.sample ?? "" },
+                set: { model.scriptLabs[rowID, default: .init()].sample = $0 })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(spacing: 10) {
+                Button {
+                    model.generateScript(rowID: rowID)
+                } label: {
+                    HStack(spacing: 5) {
+                        if lab.generating { ProgressView().controlSize(.small) }
+                        Text(lab.generating ? "生成中…" : "✨ 用模型生成脚本")
+                    }
+                }
+                .disabled(lab.generating)
+                .help("把需求描述发给默认服务，生成的代码会覆盖下面的脚本框")
+                if let status = lab.status {
+                    Text(status)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(lab.isError ? Color.red : GlassTheme.inkSub)
+                        .lineLimit(2)
+                }
+            }
+
+            field("脚本（JavaScript，定义 function transform(text)，返回处理后的字符串；本地运行，没有文件与网络能力）") {
+                CodeTextEditor(text: $script)
+                    .frame(minHeight: 140)
+                    .padding(4)
+                    .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                field("试运行：示例输入（只在本地运行，不发给模型，不保存）") {
+                    CodeTextEditor(text: sample)
+                        .frame(height: 90)
+                        .padding(4)
+                        .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                }
+                field("输出") {
+                    ScrollView {
+                        Text(lab.result ?? "点 ▶ 运行查看结果")
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundStyle(lab.resultIsError ? Color.red : lab.result == nil ? GlassTheme.inkSub : GlassTheme.ink)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .padding(8)
+                    }
+                    .frame(height: 98)
+                    .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                }
+            }
+            Button("▶ 运行") { model.testScript(rowID: rowID) }
+                .disabled(script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Color.primary.opacity(0.62))
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 代码编辑框：关闭智能引号、破折号、文本替换与拼写纠正。系统默认开启智能引号，
+/// SwiftUI TextEditor 会把手敲的 " 换成 “，JavaScript 随即报语法错误。
+private struct CodeTextEditor: NSViewRepresentable {
+    @Binding var text: String
+
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.drawsBackground = false
+        let tv = scroll.documentView as! NSTextView
+        tv.isRichText = false
+        tv.allowsUndo = true
+        tv.isAutomaticQuoteSubstitutionEnabled = false
+        tv.isAutomaticDashSubstitutionEnabled = false
+        tv.isAutomaticTextReplacementEnabled = false
+        tv.isAutomaticSpellingCorrectionEnabled = false
+        tv.isContinuousSpellCheckingEnabled = false
+        tv.drawsBackground = false
+        tv.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
+        tv.textContainerInset = NSSize(width: 2, height: 4)
+        tv.string = text
+        tv.delegate = context.coordinator
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        guard let tv = scroll.documentView as? NSTextView, tv.string != text else { return }
+        tv.string = text
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+        init(text: Binding<String>) { self.text = text }
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            text.wrappedValue = tv.string
+        }
     }
 }
 
