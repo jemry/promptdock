@@ -2934,7 +2934,7 @@ private struct ScriptLabSection: View {
     }
 }
 
-/// 代码编辑框：关闭智能引号、破折号、文本替换与拼写纠正。系统默认开启智能引号，
+/// 代码编辑框：关闭智能引号、破折号、文本替换与拼写纠正。系统设置开启智能引号时，
 /// SwiftUI TextEditor 会把手敲的 " 换成 “，JavaScript 随即报语法错误。
 private struct CodeTextEditor: NSViewRepresentable {
     @Binding var text: String

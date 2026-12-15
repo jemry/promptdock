@@ -274,3 +274,30 @@ import Testing
         #expect(throws: Never.self) { try form.validated(providers: []) }
     }
 }
+
+/// 真实调用 OpenAI 兼容的本机服务生成脚本（默认跳过）：
+/// PROMPTDOCK_LIVE_SCRIPT_MODEL=<模型> [PROMPTDOCK_LIVE_SCRIPT_BASE_URL=http://127.0.0.1:8081/v1] swift test --filter LiveScriptGeneration
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["PROMPTDOCK_LIVE_SCRIPT_MODEL"] != nil))
+struct LiveScriptGenerationTests {
+
+    @Test(.timeLimit(.minutes(3)))
+    func 生成去掉换行的脚本并运行() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let model = env["PROMPTDOCK_LIVE_SCRIPT_MODEL"]!
+        let base = env["PROMPTDOCK_LIVE_SCRIPT_BASE_URL"] ?? "http://127.0.0.1:8081/v1"
+        let provider = ProviderConfig(name: "live", protocolType: .openai, baseURL: URL(string: base)!, model: model,
+                                      extraBody: try JSONSerialization.data(withJSONObject: ["reasoning_effort": "none"]))
+        let (system, user) = ScriptGenerator.buildPrompts(description: "去掉所有换行符")
+        let request = try LLMRequestBuilder.build(
+            RenderedAction(system: system, userMessage: user, output: .show),
+            target: LLMTarget(provider: provider, model: model), apiKey: nil, defaultEffort: "medium")
+        let started = Date()
+        var text = ""
+        for try await event in LLMClient.stream(request, protocol: .openai, configuration: { LLMClient.sessionConfiguration(proxy: nil) }) {
+            if case .text(let t) = event { text += t }
+        }
+        let script = try ScriptGenerator.parse(text)
+        print("LIVE script (\(String(format: "%.1fs", Date().timeIntervalSince(started)))):\n\(script)")
+        #expect(try ScriptRunner.run(script: script, input: "第一行\n第二行\r\n第三行") == "第一行第二行第三行")
+    }
+}

@@ -119,3 +119,15 @@ prompts:
     tags: [划词]
     content: "{selection}"
     output: obsidian_clip
+
+  # 脚本动作：本地运行 JavaScript，不调用模型；脚本可在设置页用模型按 content 的描述生成
+  - id: join-lines
+    title: 去掉换行
+    type: action
+    keywords: [换行, 合并, join, qhh]
+    tags: [划词]
+    content: 去掉所有换行符，相邻两行直接拼接
+    script: |
+      function transform(text) {
+        return text.replace(/\r?\n/g, "");
+      }
