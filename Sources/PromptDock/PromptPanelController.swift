@@ -486,6 +486,11 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 return event
             }
             let composing = (self.panel.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+            // 输入框多行时 ↑↓ 先在文字里移动光标，到首行/末行再切列表（spec 9.2）；单行照旧切列表
+            if event.keyCode == 125 || event.keyCode == 126, !composing,
+               self.model.phase == .choosing, self.caretShouldMove(up: event.keyCode == 126) {
+                return event
+            }
             guard let command = PanelKeyRouter.command(
                 keyCode: event.keyCode,
                 commandKey: event.modifierFlags.contains(.command),
@@ -496,6 +501,25 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             // handle 返回 false 表示该命令在当前场景不适用（如 ← 在搜索框里），事件放行给输入控件
             return self.handle(command) ? nil : event
         }
+    }
+
+    /// 首响应者是输入框且光标不在对应边界行时返回 true。行信息用 TextKit 2 全文排版的视觉行起点，
+    /// 不用屏幕坐标：滚出可见区域的行取不到坐标（2026-12-15 实测）。
+    private func caretShouldMove(up: Bool) -> Bool {
+        guard let tv = panel.firstResponder as? NSTextView,
+              let tlm = tv.textLayoutManager, let tcm = tlm.textContentManager else { return false }
+        let doc = tlm.documentRange
+        var starts: [Int] = []
+        tlm.ensureLayout(for: doc)
+        tlm.enumerateTextLayoutFragments(from: doc.location, options: [.ensuresLayout, .ensuresExtraLineFragment]) { frag in
+            let base = tcm.offset(from: doc.location, to: frag.rangeInElement.location)
+            for line in frag.textLineFragments { starts.append(base + line.characterRange.location) }
+            return true
+        }
+        let sel = tv.selectedRange()
+        return CaretLineRouting.movesCaret(up: up, lineStarts: starts, text: tv.string,
+                                           selection: sel.location..<NSMaxRange(sel),
+                                           upstream: tv.selectionAffinity == .upstream)
     }
 
     private func removeKeyMonitor() {
