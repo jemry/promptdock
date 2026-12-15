@@ -496,6 +496,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
                 commandKey: event.modifierFlags.contains(.command),
                 controlKey: event.modifierFlags.contains(.control),
                 shiftKey: event.modifierFlags.contains(.shift),
+                optionKey: event.modifierFlags.contains(.option),
                 hasMarkedText: composing
             ) else { return event }
             // handle 返回 false 表示该命令在当前场景不适用（如 ← 在搜索框里），事件放行给输入控件
