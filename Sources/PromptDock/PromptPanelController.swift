@@ -86,6 +86,10 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     private let panel = FloatingPanel()
     private var keyMonitor: Any?
     private weak var lastExternalApp: NSRunningApplication?
+    /// 呼出面板时的宿主：剪贴板工具关闭后前台回到它，面板才拿回焦点（spec 8.1）
+    private var hostPID: pid_t?
+    /// 剪贴板工具打开期间的轮询（工具关闭时既可能有、也可能没有激活通知，只能轮询窗口）
+    private var clipboardToolTimer: Timer?
     private var persistentAppTracker: NSObjectProtocol?
     /// 音标查询令牌：新朗读开始时递增，迟到的查询结果按令牌丢弃（对齐关键词生成的迟到处理）。
     private var phoneticToken = 0
@@ -205,6 +209,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             }
             return lastExternalApp
         }()
+        hostPID = targetHost?.processIdentifier
         if let targetHost {
             model.hostAppName = targetHost.localizedName ?? "桌面"
             model.hostIsTerminal = PasteService.isTerminalApp(targetHost)
@@ -230,6 +235,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         model.commandKeyHeld = false
         panel.orderOut(nil)
         removeKeyMonitor()
+        stopClipboardToolWatch()
         speech.stop()   // 面板关闭即停读
         phoneticToken += 1   // 在途音标查询作废
         onClose()
@@ -239,12 +245,68 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         model.update(prompts: prompts)
     }
 
-    // 失去焦点（点到别处）时关闭。剪贴板工具（Paste ⇧⌘V）弹出也会触发：面板是不激活应用的浮动窗口，
-    // 工具记下的原应用是宿主，选中后 ⌘V 落进宿主，面板侧无法稳定接住（2026-12-15 实测，spec 8.1）
+    // 失去焦点（点到别处）时关闭。例外：剪贴板工具（Paste ⇧⌘V）弹出时保持打开，工具关闭后拿回焦点。
+    // 延迟判断：工具窗口在失焦后才完全出现。工具选中后自动粘贴的 ⌘V 会落进宿主，不归面板（spec 8.1）
     nonisolated func windowDidResignKey(_ notification: Notification) {
         MainActor.assumeIsolated {
             guard !suspendAutoHide else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, self.panel.isVisible, !self.panel.isKeyWindow,
+                      !self.suspendAutoHide, self.clipboardToolTimer == nil else { return }
+                switch ClipboardToolFocus.onResign(toolVisible: Self.clipboardToolVisible()) {
+                case .wait:
+                    Log.info("剪贴板工具打开，面板保持打开")
+                    self.startClipboardToolWatch()
+                default:
+                    self.hide()
+                }
+            }
+        }
+    }
+
+    private func startClipboardToolWatch() {
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.clipboardToolTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        clipboardToolTimer = timer
+    }
+
+    private func stopClipboardToolWatch() {
+        clipboardToolTimer?.invalidate()
+        clipboardToolTimer = nil
+    }
+
+    private func clipboardToolTick() {
+        guard panel.isVisible else { stopClipboardToolWatch(); return }
+        let decision = ClipboardToolFocus.onTick(
+            toolVisible: Self.clipboardToolVisible(), panelIsKey: panel.isKeyWindow,
+            frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+            hostPID: hostPID, ownPID: ProcessInfo.processInfo.processIdentifier)
+        switch decision {
+        case .wait: break
+        case .done: stopClipboardToolWatch()
+        case .refocus:
+            stopClipboardToolWatch()
+            panel.makeKeyAndOrderFront(nil)
+            Log.info("剪贴板工具已关闭，面板重新获得焦点")
+        case .hide:
+            stopClipboardToolWatch()
             hide()
+        }
+    }
+
+    /// 屏幕上是否有剪贴板工具的窗口（Paste 关闭时没有任何屏幕窗口，2026-12-15 实测）。
+    private static func clipboardToolVisible() -> Bool {
+        let pids = Set(NSWorkspace.shared.runningApplications
+            .filter { $0.bundleIdentifier.map(ClipboardToolFocus.tools.contains) ?? false }
+            .map(\.processIdentifier))
+        guard !pids.isEmpty,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return false }
+        return list.contains { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? Int32, pids.contains(pid) else { return false }
+            return (w[kCGWindowAlpha as String] as? Double ?? 1) > 0
         }
     }
 
