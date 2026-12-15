@@ -264,10 +264,13 @@ public struct PromptForm: Sendable, Equatable {
     public var group: String
     /// 组内分类：空串表示不分类；分组为默认组时忽略。
     public var category: String
+    /// 处理方式为本地脚本（spec 9.10）；仅 action 有效，关掉后保存时丢弃 script。
+    public var usesScript: Bool
+    public var script: String
 
     public init(id: String, title: String = "", type: PromptType = .snippet, keywords: String = "", tags: String = "",
                 content: String = "", provider: String = "", model: String = "", output: OutputMode? = nil, system: String = "",
-                group: String = "", category: String = "") {
+                group: String = "", category: String = "", usesScript: Bool = false, script: String = "") {
         self.id = id
         self.title = title
         self.type = type
@@ -280,6 +283,8 @@ public struct PromptForm: Sendable, Equatable {
         self.system = system
         self.group = group
         self.category = category
+        self.usesScript = usesScript
+        self.script = script
     }
 
     public init(_ p: Prompt) {
@@ -287,7 +292,8 @@ public struct PromptForm: Sendable, Equatable {
                   keywords: p.keywords.joined(separator: ", "), tags: p.tags.joined(separator: ", "),
                   content: p.content, provider: p.provider ?? "", model: p.model ?? "",
                   output: p.output, system: p.system ?? "",
-                  group: p.group ?? "", category: p.category ?? "")
+                  group: p.group ?? "", category: p.category ?? "",
+                  usesScript: p.script != nil, script: p.script ?? "")
     }
 
     public static func splitList(_ text: String) -> [String] {
@@ -305,7 +311,11 @@ public struct PromptForm: Sendable, Equatable {
         guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SettingsWriterError("提示词「\(title)」缺少内容")
         }
-        if !provider.isEmpty, !providers.contains(provider) {
+        let isScript = type == .action && usesScript
+        if isScript, !ScriptGenerator.definesTransform(script) {
+            throw SettingsWriterError("脚本动作「\(title)」缺少 transform 函数")
+        }
+        if !isScript, !provider.isEmpty, !providers.contains(provider) {
             throw SettingsWriterError("提示词「\(title)」使用的服务「\(provider)」不存在，请改选其他服务")
         }
         let model = self.model.trimmingCharacters(in: .whitespaces)
@@ -321,7 +331,9 @@ public struct PromptForm: Sendable, Equatable {
                       keywords: Self.splitList(keywords), tags: Self.splitList(tags),
                       group: group, category: category, content: content,
                       provider: provider.isEmpty ? nil : provider, model: model.isEmpty ? nil : model,
-                      system: system.isEmpty ? nil : system, output: output)
+                      system: system.isEmpty ? nil : system,
+                      output: isScript && output.map({ !$0.isSupportedByScript }) == true ? nil : output,
+                      script: isScript ? script : nil)
     }
 }
 

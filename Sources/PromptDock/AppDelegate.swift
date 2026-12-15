@@ -1393,6 +1393,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        // 脚本动作（spec 9.10）：本地 JavaScriptCore 执行，不调模型
+        if !panelRun, prompt.isScriptAction, let script = prompt.script {
+            runScript(prompt, script: script, selection: selection)
+            return
+        }
 
         let settings = state.library.settings
         let rendered: RenderedAction
@@ -1484,6 +1489,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 Log.error("动作失败 \(prompt.id)：\(error.localizedDescription)")
+                self.panel.model.phase = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    // MARK: - 脚本动作（spec 9.10）
+
+    static let scriptTargetLabel = "本地脚本"
+
+    private func runScript(_ prompt: Prompt, script: String, selection: String) {
+        cancelAction()
+        let model = panel.model
+        model.notice = nil
+        let mode = prompt.output ?? .replace
+        model.beginAction(prompt, input: selection, output: mode, targetLabel: Self.scriptTargetLabel)
+        record(prompt, .action)
+        let started = Date()
+        actionTask = Task { [weak self] in
+            // JavaScriptCore 同步执行，放到后台线程，超时由运行器自己中断
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<String, ScriptError> in
+                Result { () throws(ScriptError) -> String in try ScriptRunner.run(script: script, input: selection) }
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            switch result {
+            case .success(let text) where text.isEmpty:
+                Log.info("脚本动作 \(prompt.id)：输出为空，耗时 \(ms)ms")
+                self.panel.model.phase = .failed("脚本返回了空文本")
+            case .success(let text):
+                Log.info("脚本动作完成 \(prompt.id)：输入 \(selection.count) 字，输出 \(text.count) 字，耗时 \(ms)ms")
+                self.panel.model.output = text
+                self.panel.model.phase = .done
+                if mode == .copy { PasteService.copy(text) }
+                self.recordHistory(title: prompt.title, target: Self.scriptTargetLabel, input: selection, output: text)
+            case .failure(let error):
+                Log.error("脚本动作失败 \(prompt.id)：\(error.category)，耗时 \(ms)ms")
                 self.panel.model.phase = .failed(error.localizedDescription)
             }
         }
@@ -1634,9 +1675,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// 去掉模型输出首尾的空白与换行。
+    /// 去掉模型输出首尾的空白与换行；脚本动作的结果原样使用（spec 9.10）。
     private func cleanedOutput() -> String {
-        panel.model.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if panel.model.activePrompt?.isScriptAction == true { return panel.model.output }
+        return panel.model.output.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func cancelAction() {

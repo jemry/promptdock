@@ -24,6 +24,11 @@ public enum OutputMode: String, Sendable, Equatable {
     public var isLocalAction: Bool {
         self == .copyRaw || self == .obsidianClip
     }
+
+    /// 脚本动作（spec 9.10）支持的输出方式；其余值按默认（replace）处理。
+    public var isSupportedByScript: Bool {
+        self == .replace || self == .copy || self == .show
+    }
 }
 
 public struct Prompt: Sendable, Equatable, Identifiable {
@@ -41,12 +46,18 @@ public struct Prompt: Sendable, Equatable, Identifiable {
     public var model: String?
     public var system: String?
     public var output: OutputMode?
+    /// 脚本动作（spec 9.10）：JavaScript 代码，定义 `transform(text)`；有值时执行不调模型，`content` 为需求描述。
+    public var script: String?
+
+    /// 是否为本地脚本动作。
+    public var isScriptAction: Bool { type == .action && script != nil }
 
     public init(
         id: String, title: String, type: PromptType = .snippet,
         keywords: [String] = [], tags: [String] = [],
         group: String? = nil, category: String? = nil, content: String,
-        provider: String? = nil, model: String? = nil, system: String? = nil, output: OutputMode? = nil
+        provider: String? = nil, model: String? = nil, system: String? = nil, output: OutputMode? = nil,
+        script: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -60,6 +71,7 @@ public struct Prompt: Sendable, Equatable, Identifiable {
         self.model = model
         self.system = system
         self.output = output
+        self.script = script
     }
 
     /// 面板内新增条目时生成稳定 id：取 title 中的英文字母与数字作 kebab-case，

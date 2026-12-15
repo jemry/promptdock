@@ -30,7 +30,7 @@ public enum PromptLibraryParser {
     private static let rootKeys: Set<String> = ["version", "settings", "prompts"]
     private static let promptKeys: Set<String> = [
         "id", "title", "type", "keywords", "tags", "group", "category",
-        "content", "provider", "model", "system", "output",
+        "content", "provider", "model", "system", "output", "script",
     ]
     private static let providerKeys: Set<String> = [
         "protocol", "base_url", "model", "max_tokens", "effort", "extra_body",
@@ -305,6 +305,20 @@ public enum PromptLibraryParser {
                 }
             }
 
+            // 脚本动作（spec 9.10）：空脚本视为模型动作；只有 action 能带脚本
+            var script: String?
+            if let raw = string(dict["script"]), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if type == .action {
+                    script = raw
+                    if let o = output, !o.isSupportedByScript {
+                        warnings.append(LoadWarning("\(label)是脚本动作，output「\(o.rawValue)」不适用，已按 replace 处理"))
+                        output = nil
+                    }
+                } else {
+                    warnings.append(LoadWarning("\(label)不是 action，script 字段已忽略"))
+                }
+            }
+
             seenIDs.insert(id)
             result.append(Prompt(
                 id: id, title: title, type: type,
@@ -312,7 +326,7 @@ public enum PromptLibraryParser {
                 group: optionalText(dict["group"]), category: optionalText(dict["category"]),
                 content: content,
                 provider: string(dict["provider"]), model: string(dict["model"]),
-                system: string(dict["system"]), output: output
+                system: string(dict["system"]), output: output, script: script
             ))
         }
         return result

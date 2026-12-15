@@ -562,6 +562,9 @@ struct PromptPanelView: View {
         if let cmd = model.commandsByID[prompt.id] {
             return cmd.category
         }
+        if prompt.isScriptAction {
+            return "脚本动作"
+        }
         if prompt.type == .action {
             return "AI动作"
         }
@@ -892,7 +895,7 @@ struct PromptPanelView: View {
                 Circle()
                     .fill(GlassTheme.dotColor(for: rowCategory(for: prompt)))
                     .frame(width: 7.5, height: 7.5)
-                Text(isAction ? "⚡ 划词动作 · 选中文字流式处理" : ([prompt.group ?? "常用", prompt.category].compactMap { $0 }.joined(separator: " · ")))
+                Text(prompt.isScriptAction ? "⚙︎ 脚本动作 · 本地处理，不调用模型" : isAction ? "⚡ 划词动作 · 选中文字流式处理" : ([prompt.group ?? "常用", prompt.category].compactMap { $0 }.joined(separator: " · ")))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(GlassTheme.inkSub)
                 Spacer()
@@ -1064,7 +1067,8 @@ struct PromptPanelView: View {
             }
             .buttonStyle(.plain)
 
-            Image(systemName: isScheduleResult ? "calendar.badge.plus" : "sparkles")
+            Image(systemName: isScheduleResult ? "calendar.badge.plus"
+                  : model.activePrompt?.isScriptAction == true ? "gearshape" : "sparkles")
                 .foregroundStyle(GlassTheme.emerald)
             Text(model.activePrompt?.title ?? "")
                 .font(.system(size: 17, weight: .semibold))
@@ -1076,7 +1080,7 @@ struct PromptPanelView: View {
             switch model.phase {
             case .running:
                 ProgressView().controlSize(.small)
-                Text(isScheduleResult ? "解析中…" : model.isThinking && model.output.isEmpty ? "思考中…" : "生成中…")
+                Text(isScheduleResult ? "解析中…" : model.activePrompt?.isScriptAction == true ? "运行中…" : model.isThinking && model.output.isEmpty ? "思考中…" : "生成中…")
                     .font(.caption)
                     .foregroundStyle(GlassTheme.inkSub)
             case .done:
