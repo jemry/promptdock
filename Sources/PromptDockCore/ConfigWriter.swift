@@ -219,6 +219,7 @@ public enum ConfigWriter {
             if let v = p.output { fields.append(("output", str(v.rawValue))) }
             if let v = p.system { fields.append(("system", text(v))) }
             fields.append(("content", text(p.content)))
+            if let v = p.script { fields.append(("script", text(v))) }
             return map(fields)
         }
         let list: Node = .sequence(Node.Sequence(items, .implicit, items.isEmpty ? .flow : .any))
