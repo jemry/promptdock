@@ -46,6 +46,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | ⌘E 曾按命令文本判断是否拦截，填参后文本变了就绕过；还会附带目录里其他条目的说明 | 外发判断按条目来源（`CommandAIService.planExplain(item:resolvedText:)`），只发送选中那一条命令的文本；⌘K 只发搜索框文字 |
 | 读取 Paste 数据库：系统授权框被关掉后不会再弹，`tccutil reset SystemPolicyAppData local.jemry.promptdock` 后也不弹；终端能读不代表 App 能读（2026-12-10 实测） | 只能让用户手动给完全磁盘访问权限（设置页提示条有按钮）；Paste 字段开头有 1 字节版本号 0x01，剪贴板数据是 `dataByType` 格式，排查只看结构（键名、长度），不输出收藏内容 |
 | SwiftUI 的 `onDrag` 没有拖拽结束回调：在列表外（编辑区、窗口外）松手时 `performDrop` 不触发，界面顺序已变但没写盘（PR #5 审查，2026-12-14） | 拖拽开始时调 `SettingsModel.watchDragEnd()`：轮询鼠标左键，松开即调 `finish*Drag`（幂等）；Timer 必须加到 `.common` 模式，拖拽期间主线程跑在 eventTracking 模式 |
+| Paste（⇧⌘V）在 Paste 里按 ↩ 自动粘贴，⌘V 落进宿主而不是面板：面板不激活应用，Paste 记下的原应用是宿主；Paste 有时激活自己、有时不激活（后者收不到任何激活通知）。12-07 的「关闭后抢回焦点让 ⌘V 落进面板」两种情况下都和宿主抢焦点，不稳定（2026-12-15 实测） | 面板只负责「Paste 打开时不关、关闭后拿回焦点」（`ClipboardToolFocus`，按屏幕上有无 Paste 窗口判断）；用法是 Paste 里 ⌘C、面板里 ⌘V。若要让 ↩ 直接粘进面板，只能让 PromptDock 成为前台应用，代价是 `PasteService` 粘贴回宿主多一次应用切换（80ms 等待可能不够），改前先评估 |
 | 判断光标在输入框第几行：TextKit 2 只给可见区域排版，`firstRect(forCharacterRange:)` 对滚出可见区的字符返回 0（2026-12-15 实测，5 行封顶后首行滚出即失效） | 用 `textLayoutManager.enumerateTextLayoutFragments(options: [.ensuresLayout, .ensuresExtraLineFragment])` 取全文视觉行起点，交给 `CaretLineRouting` 按字符偏移判断，不用屏幕坐标 |
 | 终端命令功能关闭时，面板行为必须与引入前一致（⇥ 切分组、⇧↩ 等同 ↩、⌘K/⌘E 放行） | 改面板按键或顶层页时，两种状态都要验证；装配器 `CommandCatalogAssembler` 在关闭时不调用任何读取器（有单元测试） |
 
