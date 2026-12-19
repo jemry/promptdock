@@ -21,7 +21,7 @@ public enum QuickTokenExtractor {
         cmd: String,
         sensitive: Bool
     ) -> [QuickCopyToken] {
-        let safeCmd = sensitive ? "" : cmd
+        let safeCmd = sensitive ? "" : TemplateVariables.stripBuiltInTokens(cmd)
         let blob = "\(title)\n\(desc)\n\(comment)\n\(safeCmd)"
         let ns = blob as NSString
         let fullRange = NSRange(location: 0, length: ns.length)

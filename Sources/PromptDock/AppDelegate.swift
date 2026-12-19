@@ -1125,7 +1125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// AI 候选使用后不自动入库，只能在右栏手动「存入命令库」（spec 16.3、D6）。
     private func commitCommand(_ cmd: CommandItem, sendToTerminal: Bool?) {
         let model = panel.model
-        let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        let resolved = model.resolveCommandForDelivery(cmd)
         // 多行命令粘贴进终端时前面的行可能被直接执行：只复制，面板保持打开并提示（spec 16.3）
         if sendToTerminal != nil, resolved.trimmingCharacters(in: .newlines).contains("\n") {
             PasteService.copy(resolved.trimmingCharacters(in: .newlines))
@@ -1219,7 +1219,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.explainCard = nil
             return
         }
-        let resolved = model.selectedResolvedCommand ?? cmd.cmd
+        let resolved = model.resolveCommandForExplain(cmd)
         switch CommandAIService.planExplain(item: cmd, resolvedText: resolved) {
         case .local(let note):
             model.explainCard = note
@@ -1346,7 +1346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func performSnippet(_ command: PanelCommand, _ prompt: Prompt) {
-        let rendered = SnippetTemplate.render(prompt.content)
+        let rendered = SnippetTemplate.render(prompt.content, context: panel.model.variableContextForPrompt(prompt))
         if command == .paste && PasteService.isTrusted {
             PasteService.paste(rendered.text, into: lastExternalApp, settings: state.library.settings.paste,
                                cursor: rendered.cursor)
@@ -1400,13 +1400,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let settings = state.library.settings
+        let now = Date()
+        let varCtx = panel.model.variableContextForPrompt(prompt, now: now)
         let rendered: RenderedAction
         if panelRun {
-            rendered = PromptRenderer.renderSnippetRun(prompt, input: selection)
+            rendered = PromptRenderer.renderSnippetRun(prompt, input: selection, context: varCtx)
         } else if prompt.output == .schedule {
-            rendered = SchedulePrompt.render(prompt, selection: selection, now: Date(), calendar: .current)
+            rendered = SchedulePrompt.render(prompt, selection: selection, now: now, calendar: .current, context: varCtx)
         } else {
-            rendered = PromptRenderer.render(prompt, selection: selection)
+            rendered = PromptRenderer.render(prompt, selection: selection, context: varCtx)
         }
         let target: LLMTarget
         let request: URLRequest

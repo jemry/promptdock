@@ -439,6 +439,10 @@ final class SettingsModel {
     /// Paste 条目：命令内容只读，以 Paste 为准（spec 16.7）。
     var cmdIsPinboard = false
     var cmdWarn = false
+    /// 内置变量光标插入用的选区状态（macOS 15 `TextEditor(text:selection:)` 原生绑定）。
+    var cmdTextSelection: TextSelection? = nil
+    var promptSystemSelection: TextSelection? = nil
+    var promptContentSelection: TextSelection? = nil
     private(set) var commandStore = CommandStoreData()
     /// 提交对 commands.yaml 的增量修改（spec 16.5）：成功返回 nil，失败返回错误信息。
     var onCommandEdits: (([CommandStoreEdit]) -> String?)?
@@ -613,6 +617,7 @@ final class SettingsModel {
 
     private func syncCommandDraft() {
         cmdRevealSensitive = false
+        cmdTextSelection = nil
         guard let i = selectedCommandIndex else {
             cmdTitle = ""; cmdText = ""; cmdCategory = ""; cmdKeywords = ""
             cmdDesc = ""; cmdComment = ""; cmdHidden = false; cmdSensitive = false
@@ -2207,6 +2212,7 @@ private struct CommandRowDropDelegate: DropDelegate {
 
 private struct CommandDetailPane: View {
     @Bindable var model: SettingsModel
+    @FocusState private var cmdTextFocused: Bool
 
     var body: some View {
         ScrollView {
@@ -2244,7 +2250,7 @@ private struct CommandDetailPane: View {
                 }
 
                 cmdField(model.cmdIsPinboard ? "内容（只读，请在 Paste 中修改）"
-                         : model.cmdSensitive ? "凭据内容（默认遮罩保护）" : "命令内容 / 模板（支持 <param> 与 {{param}} 原地填空槽）") {
+                         : model.cmdSensitive ? "凭据内容（默认遮罩保护）" : "命令内容 / 模板（支持 <param> / {{param}} 填空槽与 {{now|格式}} 等内置变量）") {
                     if model.cmdSensitive {
                         HStack(spacing: 8) {
                             if model.cmdRevealSensitive {
@@ -2267,12 +2273,44 @@ private struct CommandDetailPane: View {
                                 model.isError = false
                             }
                         }
-                    } else {
-                        TextField("如：ssh root@192.0.2.<node> 或 lsof -nP -iTCP:<port>", text: $model.cmdText, axis: .vertical)
+                    } else if model.cmdIsPinboard {
+                        TextField("内容（只读）", text: $model.cmdText, axis: .vertical)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 12.5, design: .monospaced))
                             .lineLimit(2...4)
-                            .disabled(model.cmdIsPinboard)
+                            .disabled(true)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ZStack(alignment: .topLeading) {
+                                TextEditor(text: $model.cmdText, selection: $model.cmdTextSelection)
+                                    .font(.system(size: 12.5, design: .monospaced))
+                                    .scrollContentBackground(.hidden)
+                                    .focused($cmdTextFocused)
+                                if model.cmdText.isEmpty {
+                                    Text("如：tar -czf <dir>_{{now|yyyyMMdd_HHmmss}}.tar.gz <dir>")
+                                        .font(.system(size: 12.5, design: .monospaced))
+                                        .foregroundStyle(Color.primary.opacity(0.32))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .frame(height: 68)
+                            .padding(4)
+                            .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                            TemplateVariableHelperBar(
+                                previewTexts: [(nil, model.cmdText)],
+                                onInsert: { token in
+                                    CursorTextInserter.insert(
+                                        token,
+                                        into: &model.cmdText,
+                                        selection: &model.cmdTextSelection,
+                                        isFocused: cmdTextFocused
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -2650,8 +2688,11 @@ private struct PromptRowDropDelegate: DropDelegate {
 }
 
 private struct PromptDetailPane: View {
+    private enum EditorField: Hashable { case system, content }
+
     @Bindable var model: SettingsModel
     let index: Int
+    @FocusState private var focusedEditor: EditorField?
 
     private var form: Binding<PromptForm> { $model.prompts[index].form }
 
@@ -2809,26 +2850,55 @@ private struct PromptDetailPane: View {
                 }
 
                 if row.form.type == .action, !row.form.usesScript {
-                    pField("System 指令（可选）") {
-                        TextEditor(text: form.system)
+                    pField("System 指令（可选，支持 {{now|格式}} 等内置变量）") {
+                        TextEditor(text: form.system, selection: $model.promptSystemSelection)
                             .font(.system(size: 12.5, design: .monospaced))
                             .frame(height: 68)
                             .padding(4)
                             .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
                             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                            .focused($focusedEditor, equals: .system)
                     }
                 }
 
                 let isScript = row.form.type == .action && row.form.usesScript
                 pField(isScript ? "需求描述（✨ 生成脚本时发给默认服务，也作为说明保存）"
-                       : row.form.type == .action ? "指令（用 {selection} 表示选中的文字）"
-                       : "内容（{{说明}} 是占位符：粘贴后光标停在第一个占位符并选中它）") {
-                    TextEditor(text: form.content)
+                       : row.form.type == .action ? "指令（用 {selection} 表示选中的文字，支持 {{now|格式}} 等内置变量）"
+                       : "内容（{{说明}} 定位光标，{{now|格式}} 等内置变量自动展开）") {
+                    TextEditor(text: form.content, selection: $model.promptContentSelection)
                         .font(.system(size: 12.5, design: .monospaced))
                         .frame(minHeight: isScript ? 60 : 160)
                         .padding(4)
                         .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+                        .focused($focusedEditor, equals: .content)
+                }
+
+                if !isScript {
+                    let isModelAction = row.form.type == .action
+                    let previewTexts: [(label: String?, text: String)] = isModelAction
+                        ? [("System", row.form.system), ("指令", row.form.content)]
+                        : [(nil, row.form.content)]
+                    TemplateVariableHelperBar(
+                        previewTexts: previewTexts,
+                        onInsert: { token in
+                            if isModelAction && focusedEditor == .system {
+                                CursorTextInserter.insert(
+                                    token,
+                                    into: &form.wrappedValue.system,
+                                    selection: &model.promptSystemSelection,
+                                    isFocused: true
+                                )
+                            } else {
+                                CursorTextInserter.insert(
+                                    token,
+                                    into: &form.wrappedValue.content,
+                                    selection: &model.promptContentSelection,
+                                    isFocused: focusedEditor == .content
+                                )
+                            }
+                        }
+                    )
                 }
 
                 if isScript {
@@ -2841,6 +2911,10 @@ private struct PromptDetailPane: View {
             }
             .padding(20)
         }
+        .onChange(of: row.id) {
+            model.promptSystemSelection = nil
+            model.promptContentSelection = nil
+        }
     }
 
     private func pField<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -2851,6 +2925,75 @@ private struct PromptDetailPane: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// 常用内置变量快捷插入条与实时展开预览（命令、提示词与划词动作编辑区共用）。
+private struct TemplateVariableHelperBar: View {
+    let previewTexts: [(label: String?, text: String)]
+    let onInsert: (String) -> Void
+
+    private var activePreviews: [(label: String?, expanded: String)] {
+        let needsClip = previewTexts.contains { TemplateVariables.referencesClipboard(in: $0.text) }
+        let clip: String? = needsClip ? NSPasteboard.general.string(forType: .string) : nil
+        let ctx = TemplateVariableContext.live(clipboard: { clip })
+        return previewTexts.compactMap { entry in
+            guard TemplateVariables.containsBuiltIn(in: entry.text) else { return nil }
+            return (entry.label, TemplateVariables.expandBuiltInsOnly(entry.text, context: ctx))
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("插入变量")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub)
+                    .fixedSize()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(TemplateVariables.quickInserts) { item in
+                            Button {
+                                onInsert(item.token)
+                            } label: {
+                                Text(item.label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(GlassTheme.emeraldDark)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(GlassTheme.emerald.opacity(0.10), in: Capsule())
+                                    .overlay(Capsule().strokeBorder(GlassTheme.emerald.opacity(0.24), lineWidth: 0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .help("\(item.token)（点击在光标处插入）\n\(item.detail)")
+                        }
+                    }
+                }
+            }
+
+            let previews = activePreviews
+            if !previews.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(Array(previews.enumerated()), id: \.offset) { _, item in
+                        HStack(alignment: .top, spacing: 6) {
+                            Text(item.label.map { "\($0)预览" } ?? "变量预览")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(GlassTheme.emeraldDark)
+                                .fixedSize()
+                            Text(item.expanded)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(GlassTheme.ink)
+                                .lineLimit(3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(GlassTheme.divider, lineWidth: 1))
+            }
+        }
     }
 }
 

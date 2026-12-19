@@ -168,15 +168,24 @@ public enum SchedulePrompt {
     /// 日期对照表天数（含今天）。
     static let tableDays = 14
 
-    /// 组装请求：条目 content 作附加说明（占位符规则同 PromptRenderer），system 追加解析约束。
-    public static func render(_ prompt: Prompt, selection: String, now: Date, calendar: Calendar) -> RenderedAction {
+    /// 组装请求：条目 content 作附加说明（内置变量与占位符规则同 PromptRenderer），system 追加解析约束。
+    public static func render(
+        _ prompt: Prompt,
+        selection: String,
+        now: Date,
+        calendar: Calendar,
+        context: TemplateVariableContext? = nil
+    ) -> RenderedAction {
+        let ctx = context ?? TemplateVariableContext.live(now: now, timeZone: calendar.timeZone)
         var p = prompt
         p.output = .show            // 借用 PromptRenderer 组装 user，不要「只输出文本」约束
         p.system = nil
-        let user = PromptRenderer.render(p, selection: selection).userMessage
+        let user = PromptRenderer.render(p, selection: selection, context: ctx).userMessage
 
         var systemParts: [String] = []
-        if let s = prompt.system?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { systemParts.append(s) }
+        if let s = prompt.system?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+            systemParts.append(TemplateVariables.expandBuiltInsOnly(s, context: ctx))
+        }
         systemParts.append(instruction(now: now, calendar: calendar))
         return RenderedAction(system: systemParts.joined(separator: "\n\n"), userMessage: user, output: .schedule)
     }
