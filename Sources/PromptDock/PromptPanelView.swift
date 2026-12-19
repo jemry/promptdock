@@ -37,6 +37,7 @@ struct PromptPanelView: View {
 
     @FocusState private var searchFocused: Bool
     @FocusState private var addTitleFocused: Bool
+    @FocusState private var addContentFocused: Bool
     @FocusState private var focusedParamName: String?
 
     private var isActionMode: Bool { model.domain == .actions }
@@ -718,6 +719,16 @@ struct PromptPanelView: View {
                         .foregroundStyle(GlassTheme.inkSub)
                 }
 
+                if !masked {
+                    let varTokens = TemplateVariables.extractTokens(from: cmd.cmd)
+                    if !varTokens.isEmpty {
+                        Text("动态变量：\(varTokens.joined(separator: "  ")) · 投递时实时更新")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(GlassTheme.emeraldDark.opacity(0.85))
+                            .lineLimit(2)
+                    }
+                }
+
                 if !cmd.params.isEmpty && !cmd.sensitive {
                     Rectangle().fill(GlassTheme.divider).frame(height: 1)
                     VStack(alignment: .leading, spacing: 6) {
@@ -887,8 +898,15 @@ struct PromptPanelView: View {
     private func promptDetailCard(_ prompt: Prompt) -> some View {
         let isAction = prompt.type == .action
         let isFav = model.favorites.contains(prompt.id)
-        let raw = prompt.content
+        let raw = model.previewPromptContent(prompt)
         let display = raw.count > 1200 ? String(raw.prefix(1200)) + "…" : raw
+        let varTokens: [String] = {
+            guard !prompt.isScriptAction else { return [] }
+            var seen = Set<String>()
+            let combined = TemplateVariables.extractTokens(from: prompt.system ?? "")
+                + TemplateVariables.extractTokens(from: prompt.content)
+            return combined.filter { seen.insert($0).inserted }
+        }()
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 6) {
@@ -917,6 +935,12 @@ struct PromptPanelView: View {
                     Text("… 共 \(raw.count) 字符，按 ↩ 粘贴完整内容")
                         .font(.system(size: 11))
                         .foregroundStyle(GlassTheme.inkSub)
+                }
+                if !varTokens.isEmpty {
+                    Text("动态变量：\(varTokens.joined(separator: "  ")) · 执行时实时更新")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(GlassTheme.emeraldDark.opacity(0.85))
+                        .lineLimit(2)
                 }
             }
             .padding(12)
@@ -1154,7 +1178,7 @@ struct PromptPanelView: View {
             HStack(spacing: 8) {
                 TextField("中文标题（如：实时追日志）", text: $model.quickCmdTitle)
                     .textFieldStyle(.roundedBorder)
-                TextField("Shell 命令（如：tail -n 100 -f <file>）", text: $model.quickCmdText)
+                TextField("Shell 命令（如：backup_<db>_{{now|yyyyMMdd}}.sql）", text: $model.quickCmdText)
                     .textFieldStyle(.roundedBorder)
                 TextField("搜索同义词（空格分隔）", text: $model.quickCmdKeywords)
                     .textFieldStyle(.roundedBorder)
@@ -1502,12 +1526,49 @@ struct PromptPanelView: View {
                 model.addCategory = ""   // 换组后旧分类不再适用
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text("内容").font(.caption).foregroundStyle(.secondary)
-                TextEditor(text: $model.addContent)
+                HStack(spacing: 8) {
+                    Text("内容").font(.caption).foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(TemplateVariables.quickInserts) { item in
+                                Button {
+                                    CursorTextInserter.insert(
+                                        item.token,
+                                        into: &model.addContent,
+                                        selection: &model.addContentSelection,
+                                        isFocused: addContentFocused
+                                    )
+                                } label: {
+                                    Text(item.label)
+                                        .font(.system(size: 10.5, weight: .medium))
+                                        .foregroundStyle(GlassTheme.emeraldDark)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(GlassTheme.emerald.opacity(0.10), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .help("\(item.token)（点击在光标处插入）— \(item.detail)")
+                            }
+                        }
+                    }
+                }
+                TextEditor(text: $model.addContent, selection: $model.addContentSelection)
                     .font(.system(size: 13))
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .scrollContentBackground(.hidden)
                     .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.3)))
+                    .focused($addContentFocused)
+                if TemplateVariables.containsBuiltIn(in: model.addContent) {
+                    let previewCtx = model.makeVariableContext(for: [model.addContent])
+                    Text("预览：\(TemplateVariables.expandBuiltInsOnly(model.addContent, context: previewCtx))")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(GlassTheme.inkSub)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                }
             }
             HStack(spacing: 12) {
                 if let addError = model.addError {
@@ -1533,6 +1594,7 @@ struct PromptPanelView: View {
         model.addTitle = prompt.title
         model.addKeywords = prompt.keywords.joined(separator: " ")
         model.addContent = prompt.content
+        model.addContentSelection = nil
         model.addGroup = prompt.group ?? ""
         model.addCategory = prompt.category ?? ""
         model.addError = nil

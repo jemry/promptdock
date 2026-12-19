@@ -21,19 +21,27 @@ public enum PromptRenderer {
     public static let plainOutputInstruction =
         "只输出处理后的文本本身。不要添加任何解释、前言、结语，不要用引号或 Markdown 代码块包裹。"
 
-    public static func render(_ prompt: Prompt, selection: String) -> RenderedAction {
-        let output = prompt.output ?? .replace
+    public static func render(
+        _ prompt: Prompt,
+        selection: String,
+        context: TemplateVariableContext = .live()
+    ) -> RenderedAction {
+        let content = TemplateVariables.expandBuiltInsOnly(prompt.content, context: context)
+        let system = prompt.system.map { TemplateVariables.expandBuiltInsOnly($0, context: context) }
+        return assemble(content: content, system: system, output: prompt.output ?? .replace, selection: selection)
+    }
 
+    private static func assemble(content: String, system: String?, output: OutputMode, selection: String) -> RenderedAction {
         let user: String
-        if prompt.content.contains(placeholder) {
-            // 一次性替换，选中文本里即使含有 {selection} 也不会被再次展开
-            user = prompt.content.components(separatedBy: placeholder).joined(separator: selection)
+        if content.contains(placeholder) {
+            // 一次性替换，选中文本里即使含有 {selection} 或 {{变量}} 也不会被再次展开
+            user = content.components(separatedBy: placeholder).joined(separator: selection)
         } else {
-            user = prompt.content.trimmingCharacters(in: .newlines) + "\n\n" + selection
+            user = content.trimmingCharacters(in: .newlines) + "\n\n" + selection
         }
 
         var systemParts: [String] = []
-        if let s = prompt.system?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { systemParts.append(s) }
+        if let s = system?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { systemParts.append(s) }
         if output != .show { systemParts.append(plainOutputInstruction) }
 
         return RenderedAction(system: systemParts.joined(separator: "\n\n"), userMessage: user, output: output)
@@ -42,12 +50,15 @@ public enum PromptRenderer {
 
 extension PromptRenderer {
     /// ⌥Space 面板 ✨（spec 8.1）：把 snippet 当作 action 跑，输入为剪贴板文本。
-    /// 先按粘贴规则去掉 `{{占位符}}` 的花括号，结果固定为 show（只显示，不追加「只输出文本」约束）。
-    public static func renderSnippetRun(_ prompt: Prompt, input: String) -> RenderedAction {
-        var p = prompt
-        p.content = SnippetTemplate.render(prompt.content).text
-        p.output = .show
-        return render(p, selection: input)
+    /// 单次展开内置变量并去掉光标 `{{占位符}}` 的花括号，结果固定为 show（只显示，不追加「只输出文本」约束）。
+    public static func renderSnippetRun(
+        _ prompt: Prompt,
+        input: String,
+        context: TemplateVariableContext = .live()
+    ) -> RenderedAction {
+        let content = SnippetTemplate.render(prompt.content, context: context).text
+        let system = prompt.system.map { TemplateVariables.expandBuiltInsOnly($0, context: context) }
+        return assemble(content: content, system: system, output: .show, selection: input)
     }
 }
 

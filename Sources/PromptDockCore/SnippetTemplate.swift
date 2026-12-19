@@ -15,14 +15,15 @@ public struct RenderedSnippet: Sendable, Equatable {
     public var cursor: CursorPlacement?
 }
 
-/// 提示词占位符（spec 8.6）：`{{说明}}` 粘贴时去掉花括号，光标停在第一个占位符并选中其中文字；
-/// `{{}}` 只定位光标。其余占位符只去掉花括号。
+/// 提示词占位符与内置变量（spec 8.6）：
+/// - 内置变量（如 `{{now|yyyy-MM-dd}}`、`{{clipboard}}`）直接展开，不参与光标定位；
+/// - 其余 `{{说明}}` 粘贴时去掉花括号，光标停在第一个占位符并选中其中文字；`{{}}` 只定位光标。
 public enum SnippetTemplate {
 
     /// 光标需要移动的字符数超过此值时不再定位（按键事件过多会明显卡顿）。
     public static let maxCursorMoves = 3000
 
-    public static func render(_ content: String) -> RenderedSnippet {
+    public static func render(_ content: String, context: TemplateVariableContext = .live()) -> RenderedSnippet {
         var output = ""
         var first: (end: Int, length: Int)?
         var outputCount = 0
@@ -41,6 +42,15 @@ public enum SnippetTemplate {
                 continue
             }
             let before = rest[..<open.lowerBound]
+            if let spec = TemplateVariables.parse(inner: inner),
+               let expanded = TemplateVariables.evaluate(spec, context: context) {
+                output += before
+                outputCount += before.count
+                output += expanded
+                outputCount += expanded.count
+                rest = afterOpen[close.upperBound...]
+                continue
+            }
             output += before
             outputCount += before.count
             output += inner

@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import PromptDockCore
+import SwiftUI
 
 enum PanelMode: Equatable {
     /// ⌥Space（无选区）/ ⌥C：检索命令与提示词。
@@ -105,6 +107,21 @@ final class PanelModel {
     private(set) var scrollTargetID: String?
     private var lastSyncedSelectedID: String?
     private var suppressQueryDidSet = false
+    /// 单次条目选中期间缓存的 UUID，保证预览稳定且与执行一致。
+    private var variableSessionUUID = UUID().uuidString.lowercased()
+
+    func makeVariableContext(for texts: [String], now: Date = Date(), includeClipboard: Bool = true) -> TemplateVariableContext {
+        let clip: String? = (includeClipboard && texts.contains { TemplateVariables.referencesClipboard(in: $0) })
+            ? NSPasteboard.general.string(forType: .string)
+            : nil
+        let uuid = variableSessionUUID
+        return TemplateVariableContext.live(
+            now: now,
+            uuid: { uuid },
+            clipboard: { clip },
+            includeClipboard: includeClipboard
+        )
+    }
 
     var selectedCommand: CommandItem? {
         guard let id = selected?.prompt.id else { return nil }
@@ -113,7 +130,45 @@ final class PanelModel {
 
     var selectedResolvedCommand: String? {
         guard let cmd = selectedCommand else { return nil }
-        return CommandParameterParser.resolve(cmd.cmd, params: cmd.params, values: commandParamValues)
+        guard !cmd.sensitive else { return cmd.cmd }
+        return CommandParameterParser.resolve(
+            cmd.cmd,
+            params: cmd.params,
+            values: commandParamValues,
+            context: makeVariableContext(for: [cmd.cmd])
+        )
+    }
+
+    func resolveCommandForDelivery(_ cmd: CommandItem) -> String {
+        guard !cmd.sensitive else { return cmd.cmd }
+        return CommandParameterParser.resolve(
+            cmd.cmd,
+            params: cmd.params,
+            values: commandParamValues,
+            context: makeVariableContext(for: [cmd.cmd], now: Date())
+        )
+    }
+
+    func resolveCommandForExplain(_ cmd: CommandItem) -> String {
+        guard !cmd.sensitive else { return cmd.cmd }
+        return CommandParameterParser.resolve(
+            cmd.cmd,
+            params: cmd.params,
+            values: commandParamValues,
+            context: makeVariableContext(for: [cmd.cmd], now: Date(), includeClipboard: false)
+        )
+    }
+
+    func previewPromptContent(_ prompt: Prompt) -> String {
+        guard !prompt.isScriptAction else { return prompt.content }
+        return TemplateVariables.expandBuiltInsOnly(
+            prompt.content,
+            context: makeVariableContext(for: [prompt.content])
+        )
+    }
+
+    func variableContextForPrompt(_ prompt: Prompt, now: Date = Date()) -> TemplateVariableContext {
+        makeVariableContext(for: [prompt.content, prompt.system ?? ""], now: now)
     }
 
     func setCommandItems(_ items: [CommandItem]) {
@@ -204,6 +259,7 @@ final class PanelModel {
     var addTitle = ""
     var addKeywords = ""
     var addContent = ""
+    var addContentSelection: TextSelection? = nil
     /// 分组选择："" = 常用；其余为已有分组（新建走「新增分组」Tab，2026-12-03）。
     var addGroup = ""
     /// 分类选择："" = 不分类；其余为已有分类（只能选）。
@@ -230,7 +286,7 @@ final class PanelModel {
 
     /// 清空表单的所有状态（保存/取消/关闭表单时调用）。
     func clearFormState() {
-        addTitle = ""; addKeywords = ""; addContent = ""; addError = nil
+        addTitle = ""; addKeywords = ""; addContent = ""; addContentSelection = nil; addError = nil
         addGroup = ""; addCategory = ""
         renamingGroup = nil; renamingCategory = nil; renameText = ""
         newGroupName = ""; newCategoryInGroup = nil; newCategoryName = ""
@@ -488,6 +544,7 @@ final class PanelModel {
         hoveredID = nil
         lastRowClick = nil
         lastSyncedSelectedID = nil
+        variableSessionUUID = UUID().uuidString.lowercased()
         resetSchedule()
         addingPrompt = false
         editingPrompt = nil
@@ -618,6 +675,7 @@ final class PanelModel {
         let currentID = selected?.prompt.id
         guard currentID != lastSyncedSelectedID else { return }
         lastSyncedSelectedID = currentID
+        variableSessionUUID = UUID().uuidString.lowercased()
         explainCard = nil
         isExplaining = false
         revealSensitiveInPanel = false

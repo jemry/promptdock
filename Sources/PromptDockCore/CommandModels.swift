@@ -217,10 +217,11 @@ extension CommandOverride {
     }
 }
 
-/// 双向兼容 `<param>` 与 `{{param}}` 参数占位符提取及渲染。
+/// 双向兼容 `<param>` 与 `{{param}}` 参数占位符提取及渲染，同时支持内置变量（spec 8.6 / 16.3）。
 public enum CommandParameterParser {
     private static let angleRegex = try! NSRegularExpression(pattern: #"<([A-Za-z0-9_.\-]+)>"#)
-    private static let braceRegex = try! NSRegularExpression(pattern: #"\{\{\s*([A-Za-z0-9_.\-]+)(?::([^}]*))?\s*\}\}"#)
+    private static let braceInnerRegex = try! NSRegularExpression(pattern: #"^\s*([A-Za-z0-9_.\-]+)(?::([^}]*))?\s*$"#)
+    private static let anglePrefixRegex = try! NSRegularExpression(pattern: #"^<([A-Za-z0-9_.\-]+)>"#)
 
     public static func extract(from template: String, defaults: [String: String] = [:]) -> [CommandParam] {
         let ns = template as NSString
@@ -234,20 +235,43 @@ public enum CommandParameterParser {
                 out.append(CommandParam(name: name, defaultValue: defaults[name] ?? ""))
             }
         }
-        for m in braceRegex.matches(in: template, range: range) {
-            let name = ns.substring(with: m.range(at: 1))
-            let inlineDef = m.range(at: 2).location != NSNotFound ? ns.substring(with: m.range(at: 2)) : ""
-            if seen.insert(name).inserted {
-                out.append(CommandParam(name: name, defaultValue: defaults[name] ?? inlineDef))
+
+        var rest = Substring(template)
+        while let open = rest.range(of: "{{") {
+            let afterOpen = rest[open.upperBound...]
+            guard let close = afterOpen.range(of: "}}") else { break }
+            let inner = afterOpen[..<close.lowerBound]
+            if inner.contains(where: { $0.isNewline || $0 == "{" || $0 == "}" }) {
+                rest = afterOpen
+                continue
             }
+            if TemplateVariables.parse(inner: inner) != nil {
+                rest = afterOpen[close.upperBound...]
+                continue
+            }
+            let innerStr = String(inner)
+            let innerNS = innerStr as NSString
+            if let m = braceInnerRegex.firstMatch(in: innerStr, range: NSRange(location: 0, length: innerNS.length)) {
+                let name = innerNS.substring(with: m.range(at: 1))
+                let inlineDef = m.range(at: 2).location != NSNotFound ? innerNS.substring(with: m.range(at: 2)) : ""
+                if seen.insert(name).inserted {
+                    out.append(CommandParam(name: name, defaultValue: defaults[name] ?? inlineDef))
+                }
+            }
+            rest = afterOpen[close.upperBound...]
         }
         return out
     }
 
-    /// 按与提取相同的模式替换（`{{ name }}` 带空格、`{{name:默认值}}` 都能识别）。
+    /// 单遍扫描同时替换内置变量（`{{now|格式}}` 等）与手工参数（`<param>` / `{{param}}` / `{{param:默认值}}`），
+    /// 保证参数值与剪贴板内容不会被二次展开。
     /// 取值顺序：用户填写 → 参数默认值（含覆盖层改过的默认值）→ 保留为 `<name>`。
-    public static func resolve(_ template: String, params: [CommandParam], values: [String: String]) -> String {
-        guard !params.isEmpty else { return template }
+    public static func resolve(
+        _ template: String,
+        params: [CommandParam],
+        values: [String: String],
+        context: TemplateVariableContext = .live()
+    ) -> String {
         let byName = Dictionary(params.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
         func effective(_ name: String) -> String? {
             guard let p = byName[name] else { return nil }
@@ -255,22 +279,61 @@ public enum CommandParameterParser {
             if !userVal.isEmpty { return userVal }
             return p.defaultValue.isEmpty ? "<\(name)>" : p.defaultValue
         }
-        var result = template
-        for regex in [braceRegex, angleRegex] {
-            let ns = result as NSString
-            var out = ""
-            var cursor = 0
-            for m in regex.matches(in: result, range: NSRange(location: 0, length: ns.length)) {
-                let name = ns.substring(with: m.range(at: 1))
-                guard let value = effective(name) else { continue }
-                out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
-                out += value
-                cursor = m.range.location + m.range.length
+
+        var out = ""
+        out.reserveCapacity(template.count)
+        var idx = template.startIndex
+        while idx < template.endIndex {
+            let ch = template[idx]
+            if ch == "{", template[idx...].hasPrefix("{{") {
+                let afterOpen = template.index(idx, offsetBy: 2)
+                if let close = template[afterOpen...].range(of: "}}") {
+                    let inner = template[afterOpen..<close.lowerBound]
+                    if !inner.contains(where: { $0.isNewline || $0 == "{" || $0 == "}" }) {
+                        if let spec = TemplateVariables.parse(inner: inner) {
+                            let expanded = TemplateVariables.evaluate(spec, context: context)
+                            out += expanded ?? String(template[idx..<close.upperBound])
+                            idx = close.upperBound
+                            continue
+                        }
+                        if !byName.isEmpty {
+                            let innerStr = String(inner)
+                            let innerNS = innerStr as NSString
+                            if let m = braceInnerRegex.firstMatch(in: innerStr, range: NSRange(location: 0, length: innerNS.length)) {
+                                let name = innerNS.substring(with: m.range(at: 1))
+                                if let value = effective(name) {
+                                    out += value
+                                    idx = close.upperBound
+                                    continue
+                                }
+                            }
+                        }
+                        out += template[idx..<close.upperBound]
+                        idx = close.upperBound
+                        continue
+                    }
+                }
+                out += "{{"
+                idx = afterOpen
+                continue
             }
-            out += ns.substring(from: cursor)
-            result = out
+            if ch == "<", !byName.isEmpty {
+                let tail = String(template[idx...])
+                let tailNS = tail as NSString
+                if let m = anglePrefixRegex.firstMatch(in: tail, range: NSRange(location: 0, length: tailNS.length)) {
+                    let name = tailNS.substring(with: m.range(at: 1))
+                    if let value = effective(name) {
+                        out += value
+                        let matched = tailNS.substring(with: m.range(at: 0))
+                        idx = template.index(idx, offsetBy: matched.count)
+                        continue
+                    }
+                }
+            }
+            out.append(ch)
+            idx = template.index(after: idx)
         }
-        return result
+        return out
     }
 }
 
