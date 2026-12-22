@@ -759,19 +759,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - 面板
 
     /// ⌥Space 智能分流：有选区 → 划词动作；无选区 → 统一检索（提示词 + 命令 + 凭据）。
+    /// 面板先上屏，不等探测结果（spec 16.1，2026-12-21）：AX 选区同步读，读到直接进动作面板；
+    /// 读不到就先开提示词面板，⌘C 降级探测在后台收尾——无选区时它要轮询满 126ms 才能确定，
+    /// 以前这段时间面板一直不出现。探测到选区且用户还没按过键，才切到动作面板。
     /// 终端宿主 AX 读不到选区时不发模拟 ⌘C（避免蜂鸣与延迟），直接进统一检索。
     private func togglePanel() {
         if panel.isVisible { panel.hide(); return }
         guard state.library.settings.hotkeys.smartDispatch else { showPanel(); return }
+        let front = NSWorkspace.shared.frontmostApplication
+        actionTarget = lastExternalApp
+        let dispatch = SelectionService.beginSmartDispatch(frontmostApp: front)
+        if let selection = dispatch.selection {
+            Log.info("⌥Space 分流：选区 \(selection.count) 字 → 划词动作")
+            presentActionPanel(selection: selection, sourceApp: front?.localizedName)
+            return
+        }
+        showPanel()
+        guard let probe = dispatch.probe else { return }
+        let probedAt = DispatchTime.now()
         Task { @MainActor in
-            let front = NSWorkspace.shared.frontmostApplication
-            if let selection = await SelectionService.readForSmartDispatch(frontmostApp: front) {
-                actionTarget = lastExternalApp
-                Log.info("⌥Space 分流：选区 \(selection.text.count) 字 → 划词动作")
-                presentActionPanel(selection: selection.text, sourceApp: front?.localizedName)
-            } else {
-                showPanel()
+            let raw = await probe.result()
+            let ms = (DispatchTime.now().uptimeNanoseconds - probedAt.uptimeNanoseconds) / 1_000_000
+            guard let raw, let selection = SelectionFilter.accept(raw) else {
+                Log.info("⌥Space 选区探测：⌘C 降级无选区，\(ms)ms")
+                return
             }
+            guard panel.isVisible, !panel.interactedSinceShow else {
+                Log.info("⌥Space 选区探测：⌘C 降级读到 \(selection.count) 字，但面板已关闭或用户已在操作，不切换")
+                return
+            }
+            Log.info("⌥Space 分流：⌘C 降级读到选区 \(selection.count) 字（\(ms)ms）→ 划词动作")
+            presentActionPanel(selection: selection, sourceApp: front?.localizedName)
         }
     }
 
