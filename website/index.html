@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PromptDock — macOS 原生菜单栏提示词管理器</title>
+  <meta name="description" content="macOS 原生菜单栏提示词管理器。⌥Space 秒搜粘贴提示词，⌥⇧Space 选中文字调用大模型润色、翻译、建日程或 0ms 本地脚本处理。纯文本 YAML，MIT 开源免费。" />
+  <meta property="og:title" content="PromptDock — 按下 ⌥Space，提示词即刻落笔" />
+  <meta property="og:description" content="开源原生 macOS 菜单栏提示词管理器与划词 AI 动作面板。纯文本 YAML、系统钥匙串存 Key、支持 Claude / DeepSeek / Ollama。" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://promptdock.org/" />
+  <meta property="og:image" content="https://promptdock.org/screenshots/prompt-panel.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="theme-color" content="#3F7D5B" />
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Floating Glass Navbar -->
+  <div class="nav-wrap">
+    <nav class="nav" aria-label="Main navigation">
+      <a class="brand" href="#">
+        <img class="brand-icon" src="favicon.svg" alt="PromptDock Icon" width="28" height="28" />
+        <span>PromptDock</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#workflows" data-i18n="nav_features">核心特性</a>
+        <a href="#screenshots" data-i18n="nav_screens">界面预览</a>
+        <a href="#yaml" data-i18n="nav_config">YAML 配置</a>
+        <a href="#install" data-i18n="nav_install">安装指南</a>
+      </div>
+
+      <div class="nav-actions">
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" class="lang-btn active" data-lang="zh">中</button>
+          <button type="button" class="lang-btn" data-lang="en">EN</button>
+        </div>
+        <a class="btn btn-sm btn-ghost" href="https://github.com/jemry/promptdock" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+        </a>
+        <a class="btn btn-sm btn-primary" href="https://github.com/jemry/promptdock/releases/latest" target="_blank" rel="noopener">
+          <span data-i18n="nav_download">下载</span> <span class="js-version">v0.9.0</span>
+        </a>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Hero Section -->
+  <header class="hero">
+    <div class="container">
+      <div class="hero-header">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span data-i18n="eyebrow">开源免费 · MIT · 99.5% 原生 Swift · macOS 15+</span>
+        </div>
+
+        <h1>
+          <span data-i18n="hero_title_pre">按下 </span><kbd class="kbd-hero">⌥Space</kbd><span data-i18n="hero_title_post">，提示词即刻落笔。</span>
+        </h1>
+
+        <p class="hero-lead" data-i18n="hero_lead">
+          macOS 原生菜单栏提示词管理器。任意输入框秒搜粘贴，支持中文拼音首字母与占位符定位；选中文字按 ⌥⇧Space 直接调用大模型润色、翻译、建日程或 0ms 本地脚本处理。
+        </p>
+
+        <div class="hero-ctas">
+          <a class="btn btn-lg btn-primary" href="https://github.com/jemry/promptdock/releases/latest" target="_blank" rel="noopener">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span data-i18n="cta_download">免费下载 macOS 版</span>
+            <span class="js-version" style="opacity:0.82;font-weight:500;">v0.9.0</span>
+          </a>
+          <a class="btn btn-lg btn-secondary" href="https://github.com/jemry/promptdock" target="_blank" rel="noopener">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.62 1.58.23 2.75.11 3.04.74.8 1.18 1.83 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.68.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+            </svg>
+            <span data-i18n="cta_github">查看 GitHub 源码</span>
+          </a>
+        </div>
+
+        <div class="hero-meta">
+          <span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="20 6 9 17 4 12"/></svg>
+            <em style="font-style:normal" data-i18n="meta_universal">Apple Silicon &amp; Intel 通用包</em>
+          </span>
+          <span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="20 6 9 17 4 12"/></svg>
+            <em style="font-style:normal" data-i18n="meta_local">纯文本 YAML · 可 Git 同步</em>
+          </span>
+          <span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="20 6 9 17 4 12"/></svg>
+            <em style="font-style:normal" data-i18n="meta_keychain">API Key 存系统钥匙串</em>
+          </span>
+          <span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><polyline points="20 6 9 17 4 12"/></svg>
+            <em style="font-style:normal" data-i18n="meta_mit">MIT 永久开源免费</em>
+          </span>
+        </div>
+      </div>
+
+      <!-- Interactive macOS Stage -->
+      <div class="stage-shell">
+        <div class="mac-menubar" aria-hidden="true">
+          <div class="mac-menubar-left">
+            <strong></strong>
+            <strong>PromptDock</strong>
+            <span>File</span>
+            <span>Edit</span>
+            <span>View</span>
+          </div>
+          <div class="mac-menubar-right">
+            <span class="mac-menubar-active">
+              <img src="favicon.svg" alt="" width="13" height="13" style="border-radius:3px" />
+              PromptDock
+            </span>
+            <span>⌥Space</span>
+            <span>14:30</span>
+          </div>
+        </div>
+
+        <div class="stage-toolbar">
+          <div class="segmented" role="tablist" aria-label="Demo mode">
+            <button type="button" class="seg-btn active" data-mode="prompt">
+              <span class="seg-dot" style="background:#3F7D5B"></span>
+              <span data-i18n="tab_prompt">提示词面板 ⌥Space</span>
+            </button>
+            <button type="button" class="seg-btn" data-mode="action">
+              <span class="seg-dot" style="background:#8E4EC6"></span>
+              <span data-i18n="tab_action">划词动作 ⌥⇧Space</span>
+            </button>
+            <button type="button" class="seg-btn" data-mode="shot">
+              <span data-i18n="tab_shot">实机截图</span>
+            </button>
+          </div>
+          <div class="stage-hint" data-i18n="stage_hint">可直接输入拼音首字母试试：dmsc / pr / rs</div>
+        </div>
+
+        <!-- Live Interactive Panel -->
+        <div class="pd-panel" id="pd-panel">
+          <div class="pd-search-wrap">
+            <div class="pd-search-row">
+              <svg class="pd-search-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>
+              </svg>
+              <input id="pd-search" class="pd-search-input" type="text" autocomplete="off" spellcheck="false" placeholder="搜索提示词标题、关键词或拼音首字母…" />
+            </div>
+            <div class="pd-selection-pill" id="pd-selection-pill">
+              <strong data-i18n="selection_label">已选中原文：</strong>
+              <span data-i18n="selection_sample">我们下周三下午3点开会同步PromptDock官网发布和v1.0计划</span>
+            </div>
+          </div>
+
+          <div class="pd-body">
+            <div class="pd-list" id="pd-list" role="listbox"></div>
+            <div class="pd-preview">
+              <div class="pd-preview-cat" id="pd-preview-cat"></div>
+              <h3 class="pd-preview-title" id="pd-preview-title"></h3>
+              <div class="pd-preview-card" id="pd-preview-card"></div>
+              <div class="pd-stream-box" id="pd-stream">
+                <div class="pd-stream-head">
+                  <span>✨ Output</span>
+                  <span id="pd-stream-meta"></span>
+                </div>
+                <div id="pd-stream-text" style="white-space:pre-wrap"></div>
+              </div>
+              <div class="pd-preview-actions">
+                <button type="button" class="pd-btn pd-btn-primary" id="pd-primary-act" data-i18n="btn_paste">↩ 粘贴提示词</button>
+                <button type="button" class="pd-btn" id="pd-copy-act" data-i18n="btn_copy">⌘↩ 复制</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pd-footer">
+            <span id="pd-count">4 条</span>
+            <div class="pd-footer-keys">
+              <span><kbd>↑</kbd><kbd>↓</kbd></span>
+              <span><kbd>↩</kbd> <em style="font-style:normal" data-i18n="footer_paste">粘贴</em></span>
+              <span><kbd>⌘↩</kbd> <em style="font-style:normal" data-i18n="footer_copy">复制</em></span>
+              <span><kbd>⇥</kbd> <em style="font-style:normal" data-i18n="footer_switch">切换模式</em></span>
+              <span><kbd>esc</kbd> <em style="font-style:normal" data-i18n="footer_close">关闭</em></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Real Screenshot Alternate View -->
+        <div class="pd-real-shot" id="pd-real-shot">
+          <img src="screenshots/prompt-panel.png" alt="PromptDock macOS 实机面板截图" />
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Dual Workflow Section -->
+  <section class="section section-alt" id="workflows">
+    <div class="container">
+      <div class="section-head">
+        <span class="section-kicker" data-i18n="wf_kicker">两个快捷键，覆盖全部高频工作流</span>
+        <h2 class="section-title" data-i18n="wf_title">不切窗口、不翻笔记，就在光标处完成</h2>
+        <p class="section-desc" data-i18n="wf_desc">原生 AppKit + SwiftUI 打造的常驻菜单栏工具，毫秒级呼出，失焦即收起，用完自动还原你的剪贴板。</p>
+      </div>
+
+      <div class="dual-grid">
+        <article class="workflow-card pine">
+          <div class="workflow-top">
+            <span class="workflow-pill pine" data-i18n="wf1_pill">高频输入 · 0 联网</span>
+            <kbd>⌥Space</kbd>
+          </div>
+          <h3 data-i18n="wf1_title">提示词面板</h3>
+          <p data-i18n="wf1_desc">面向重复输入的提示词模板、代码审查清单与提问框架，固定肌肉记忆与模糊检索兼得。</p>
+          <ul class="check-list">
+            <li><span class="check-icon pine">✓</span><span data-i18n="wf1_l1">未搜索时严格按你的排序展示，⌘1~⌘0 盲打直选</span></li>
+            <li><span class="check-icon pine">✓</span><span data-i18n="wf1_l2">模糊匹配标题、关键词、标签与内容，支持拼音首字母（pcwt → 排查问题）</span></li>
+            <li><span class="check-icon pine">✓</span><span data-i18n="wf1_l3">支持 {{天数}} 占位符与 {{now|yyyy-MM-dd}} 动态变量，粘贴后自动选中待填项</span></li>
+            <li><span class="check-icon pine">✓</span><span data-i18n="wf1_l4">面板底栏 ⊕ 直接新增/编辑条目，保存即写入 YAML 立即生效</span></li>
+          </ul>
+        </article>
+
+        <article class="workflow-card plum">
+          <div class="workflow-top">
+            <span class="workflow-pill plum" data-i18n="wf2_pill">选中文字 · 流式处理</span>
+            <kbd>⌥⇧Space</kbd>
+          </div>
+          <h3 data-i18n="wf2_title">划词动作面板</h3>
+          <p data-i18n="wf2_desc">在任意应用选中文字即可唤起，流式查看结果，回车直接替换原文，也支持完全不走大模型的本地动作。</p>
+          <ul class="check-list">
+            <li><span class="check-icon plum">✓</span><span data-i18n="wf2_l1">润色、翻译、解释、精简流式输出；↩ 替换原文，⌘↩ 复制，← 换动作重跑</span></li>
+            <li><span class="check-icon plum">✓</span><span data-i18n="wf2_l2">内置 🔊 语音朗读（短英文自动标注 IPA 音标与释义）和 ⭐ 一键归档词汇表</span></li>
+            <li><span class="check-icon plum">✓</span><span data-i18n="wf2_l3">一句话建日程：选中自然语言时间，确认卡 ↩ 写入系统「日历」/「提醒事项」</span></li>
+            <li><span class="check-icon plum">✓</span><span data-i18n="wf2_l4">支持免模型本地动作（直接剪藏到 Obsidian）与 0ms 沙箱 JavaScript 脚本</span></li>
+          </ul>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- Bento Features Grid -->
+  <section class="section">
+    <div class="container">
+      <div class="section-head">
+        <span class="section-kicker" data-i18n="bento_kicker">为重度效率用户打磨的细节</span>
+        <h2 class="section-title" data-i18n="bento_title">轻如原生配件，强如个人 AI 控制台</h2>
+        <p class="section-desc" data-i18n="bento_desc">没有云端账号、没有订阅墙、没有 Electron 内存占用——所有能力围绕本地文件与键盘效率构建。</p>
+      </div>
+
+      <div class="bento">
+        <div class="bento-card col-7">
+          <div class="bento-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/><path d="M4.93 19.07l2.83-2.83"/><path d="M16.24 7.76l2.83-2.83"/></svg>
+          </div>
+          <h3 data-i18n="b1_title">多模型通道 &amp; 本机 Ollama 零延迟直连</h3>
+          <p data-i18n="b1_desc">同时兼容 Anthropic 与 OpenAI 协议，每条动作可单独指定模型与思考深度（如改写任务关闭 thinking 提速）；API Key 仅存于 macOS 系统钥匙串。</p>
+          <div class="provider-pills">
+            <span class="provider-pill"><span class="pd-dot" style="background:#D97706"></span>Claude (Anthropic)</span>
+            <span class="provider-pill"><span class="pd-dot" style="background:#3F7D5B"></span>DeepSeek</span>
+            <span class="provider-pill"><span class="pd-dot" style="background:#2563EB"></span>Ollama (localhost)</span>
+            <span class="provider-pill"><span class="pd-dot" style="background:#8E4EC6"></span>GLM / OpenAI 兼容</span>
+          </div>
+        </div>
+
+        <div class="bento-card col-5">
+          <div class="bento-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+          </div>
+          <h3 data-i18n="b2_title">0ms 本地 JS 脚本动作</h3>
+          <p data-i18n="b2_desc">去换行、提取链接、格式化 JSON 等确定性处理在本地沙箱直接完成，不调用模型、选区绝不外发；还可用一句话让模型自动生成并试运行脚本。</p>
+          <pre class="mini-code"><span class="c-dim">// 沙箱本地执行，无文件/网络权限</span>
+<span class="c-key">function</span> transform(text) {
+  <span class="c-key">return</span> text.replace(<span class="c-str">/\r?\n/g</span>, <span class="c-str">""</span>);
+}</pre>
+        </div>
+
+        <div class="bento-card col-4">
+          <div class="bento-icon plum">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+          </div>
+          <h3 data-i18n="b3_title">一句话写入系统日历与提醒</h3>
+          <p data-i18n="b3_desc">选中「明天下午3点和老王对方案」或手动输入，模型结构化解析为日程/待办，确认卡按 ⇥ 切换类型、↩ 写入，支持 ⌘Z 撤销。</p>
+        </div>
+
+        <div class="bento-card col-4">
+          <div class="bento-icon amber">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+          </div>
+          <h3 data-i18n="b4_title">Obsidian 剪藏 &amp; 自动去重词汇表</h3>
+          <p data-i18n="b4_desc">遇到生词先 🔊 听发音再解释，点 ⭐ 经模型提炼要点后归档到 Obsidian 词汇表（支持按月/按天自动拆分去重）；「存入笔记」一键双存原文与输出。</p>
+        </div>
+
+        <div class="bento-card col-4">
+          <div class="bento-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          </div>
+          <h3 data-i18n="b5_title">可选「终端命令」面板（默认关闭）</h3>
+          <p data-i18n="b5_desc">只读扫描 ~/.zshrc 别名/函数、~/scripts 脚本与 Paste 收藏看板；回车仅上屏不误执行，⌘K 生成命令、⌘E 安全解释，敏感凭据永不外发。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Real Screenshots Gallery -->
+  <section class="section section-alt" id="screenshots">
+    <div class="container">
+      <div class="section-head center">
+        <span class="section-kicker" data-i18n="screens_kicker">真实 macOS 原生界面</span>
+        <h2 class="section-title" data-i18n="screens_title">低饱和深松绿，克制耐看的浅色毛玻璃</h2>
+        <p class="section-desc" data-i18n="screens_desc">面板固定浅色毛玻璃确保在任何壁纸下都通透清晰，设置中心遵循 macOS 原生视觉语言。</p>
+      </div>
+
+      <div class="gallery-tabs" role="tablist">
+        <button type="button" class="gallery-tab active" data-i18n="s_tab_1">提示词面板</button>
+        <button type="button" class="gallery-tab" data-i18n="s_tab_2">提示词与动作</button>
+        <button type="button" class="gallery-tab" data-i18n="s_tab_3">多模型服务</button>
+        <button type="button" class="gallery-tab" data-i18n="s_tab_4">通用与快捷键</button>
+      </div>
+
+      <div class="gallery-frame">
+        <div class="gallery-img-wrap">
+          <img id="gallery-img" src="screenshots/prompt-panel.png" alt="PromptDock Screenshot" loading="lazy" />
+        </div>
+        <p class="gallery-caption" id="gallery-caption"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Plain-Text YAML Config Section -->
+  <section class="section" id="yaml">
+    <div class="container">
+      <div class="yaml-split">
+        <div>
+          <span class="section-kicker" data-i18n="yaml_kicker">纯文本优先 · 开发者友好</span>
+          <h2 class="section-title" data-i18n="yaml_title">全部配置就是一个 prompts.yaml</h2>
+          <p class="section-desc" data-i18n="yaml_desc" style="margin-bottom:20px">
+            你可以在设置窗口里可视化维护，也可以直接用编辑器改写，甚至把它软链到你的 dotfiles 仓库用 Git 跨设备同步，保存即热加载生效。
+          </p>
+          <ul class="check-list">
+            <li><span class="check-icon pine">✓</span><span data-i18n="yaml_p1">保存时自动备份原文件为 prompts.yaml.bak，无惧手误</span></li>
+            <li><span class="check-icon pine">✓</span><span data-i18n="yaml_p2">支持软链接到你的 Git 私有仓库，多台 Mac 无缝同步</span></li>
+            <li><span class="check-icon pine">✓</span><span data-i18n="yaml_p3">调用历史与频次统计全部存本机 SQLite，零云端同步</span></li>
+          </ul>
+        </div>
+
+        <div class="code-window">
+          <div class="code-header">
+            <div class="traffic-lights" aria-hidden="true">
+              <span class="tl tl-r"></span>
+              <span class="tl tl-y"></span>
+              <span class="tl tl-g"></span>
+            </div>
+            <span class="code-filename">~/.config/promptdock/prompts.yaml</span>
+            <button type="button" class="copy-btn" data-copy="yaml-code" data-i18n="copy">复制</button>
+          </div>
+          <pre class="code-body" id="yaml-code"><span class="y-key">version:</span> <span class="y-str">1</span>
+
+<span class="y-key">settings:</span>
+  <span class="y-key">llm:</span>
+    <span class="y-key">provider:</span> deepseek
+  <span class="y-key">providers:</span>
+    <span class="y-key">deepseek:</span>
+      <span class="y-key">protocol:</span> openai
+      <span class="y-key">base_url:</span> <span class="y-str">https://api.deepseek.com</span>
+      <span class="y-key">model:</span> deepseek-flash
+    <span class="y-key">ollama:</span>                      <span class="y-com"># 本机模型，无需 API Key</span>
+      <span class="y-key">protocol:</span> openai
+      <span class="y-key">base_url:</span> <span class="y-str">http://localhost:11434/v1</span>
+      <span class="y-key">model:</span> qwen3
+
+<span class="y-key">prompts:</span>
+  - <span class="y-key">id:</span> slow-pr
+    <span class="y-key">title:</span> 慢 PR 分析
+    <span class="y-key">keywords:</span> [pr, 性能]
+    <span class="y-key">content:</span> |
+      分析最近 <span class="y-tok">{{7}}</span> 天里最慢的 PR，找出可以优化的地方。
+
+  - <span class="y-key">id:</span> polish-zh
+    <span class="y-key">title:</span> 中文润色
+    <span class="y-key">type:</span> action
+    <span class="y-key">keywords:</span> [润色, polish]
+    <span class="y-key">provider:</span> ollama
+    <span class="y-key">output:</span> replace
+    <span class="y-key">content:</span> |
+      润色下面这段文字，书面、克制，无翻译腔：
+      <span class="y-tok">{selection}</span></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Privacy & Native Architecture Strip -->
+  <section class="section section-alt">
+    <div class="container">
+      <div class="section-head center">
+        <span class="section-kicker" data-i18n="trust_kicker">隐私与原生架构承诺</span>
+        <h2 class="section-title" data-i18n="trust_title">你的文本和密钥，只属于你的 Mac</h2>
+      </div>
+
+      <div class="trust-grid">
+        <div class="trust-item">
+          <div class="bento-icon" style="margin-bottom:0">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          </div>
+          <h4 data-i18n="t1_title">系统钥匙串存 Key</h4>
+          <p data-i18n="t1_desc">API Key 只写入 macOS Keychain，绝不落盘到 YAML 配置或日志；非本机明文 HTTP 自动拒绝发 Key。</p>
+        </div>
+        <div class="trust-item">
+          <div class="bento-icon" style="margin-bottom:0">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </div>
+          <h4 data-i18n="t2_title">粘贴零联网</h4>
+          <p data-i18n="t2_desc">提示词检索、粘贴、本地 JS 脚本与 Obsidian 剪藏全部离线完成；仅在你触发 AI 动作时直连你配置的模型。</p>
+        </div>
+        <div class="trust-item">
+          <div class="bento-icon" style="margin-bottom:0">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
+          </div>
+          <h4 data-i18n="t3_title">无痕借用剪贴板</h4>
+          <p data-i18n="t3_desc">粘贴时写入系统临时标记（跳过剪贴板历史工具记录），默认 500ms 后自动恢复你原本的剪贴板内容。</p>
+        </div>
+        <div class="trust-item">
+          <div class="bento-icon" style="margin-bottom:0">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+          </div>
+          <h4 data-i18n="t4_title">99.5% 原生 Swift</h4>
+          <p data-i18n="t4_desc">AppKit + SwiftUI 原生编译，通用二进制同时支持 Apple Silicon 与 Intel，轻巧省电、秒开秒关。</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Install & Download Section -->
+  <section class="section" id="install">
+    <div class="container">
+      <div class="install-box">
+        <div class="section-head" style="margin-bottom:0">
+          <span class="section-kicker" data-i18n="install_kicker">三步上手</span>
+          <h2 class="section-title" data-i18n="install_title">现在就装进你的 macOS 菜单栏</h2>
+          <p class="section-desc" data-i18n="install_desc">需要 macOS 15 及以上。完全开源免费，可下载预编译 DMG 或从源码 1 分钟自编译。</p>
+        </div>
+
+        <div class="install-steps">
+          <div class="step-card">
+            <span class="step-num">1</span>
+            <h4 data-i18n="step1_title">下载并拖入应用程序</h4>
+            <p data-i18n="step1_desc">从 GitHub Releases 下载最新版 Universal DMG，双击后将 PromptDock 拖进「应用程序」。</p>
+          </div>
+          <div class="step-card">
+            <span class="step-num">2</span>
+            <h4 data-i18n="step2_title">首次打开放行</h4>
+            <p data-i18n="step2_desc">因开源项目未购买 Apple 公证证书，首次打开可在「系统设置 → 隐私与安全性」点仍要打开，或终端运行：</p>
+            <div class="cmd-bar">
+              <code id="quarantine-cmd">xattr -dr com.apple.quarantine /Applications/PromptDock.app</code>
+              <button type="button" class="copy-btn" data-copy="quarantine-cmd" data-i18n="copy">复制</button>
+            </div>
+          </div>
+          <div class="step-card">
+            <span class="step-num">3</span>
+            <h4 data-i18n="step3_title">授予辅助功能权限</h4>
+            <p data-i18n="step3_desc">按提示开启「辅助功能」权限（用于模拟粘贴与读取选中文字），随后按 ⌥Space 即可开始使用。</p>
+          </div>
+        </div>
+
+        <div class="install-footer-row">
+          <div>
+            <div style="font-size:13px;color:var(--ink-secondary);margin-bottom:6px" data-i18n="source_hint">偏好从源码编译？安装 Swift 6 / Command Line Tools 后执行：</div>
+            <div class="cmd-bar" style="margin-top:0">
+              <code id="build-cmd">git clone https://github.com/jemry/promptdock.git &amp;&amp; cd promptdock &amp;&amp; make install</code>
+              <button type="button" class="copy-btn" data-copy="build-cmd" data-i18n="copy">复制</button>
+            </div>
+          </div>
+
+          <a class="btn btn-lg btn-primary" href="https://github.com/jemry/promptdock/releases/latest" target="_blank" rel="noopener">
+            <span data-i18n="cta_download">免费下载 macOS 版</span>
+            <span class="js-version" style="opacity:0.85;font-weight:500;">v0.9.0</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Footer -->
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div class="brand" style="font-size:14px">
+        <img class="brand-icon" src="favicon.svg" alt="" width="22" height="22" />
+        <span>PromptDock</span>
+        <span style="font-weight:400;color:var(--ink-muted)" data-i18n="footer_note">MIT 开源协议 · 为 macOS 菜单栏而生</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/jemry/promptdock" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/jemry/promptdock/releases/latest" target="_blank" rel="noopener" data-i18n="footer_releases">版本发布</a>
+        <a href="https://github.com/jemry/promptdock/blob/main/docs/spec.md" target="_blank" rel="noopener" data-i18n="footer_spec">设计文档</a>
+        <a href="https://github.com/jemry/promptdock/issues" target="_blank" rel="noopener" data-i18n="footer_issues">反馈问题</a>
+      </div>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
