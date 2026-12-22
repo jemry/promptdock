@@ -1,3 +1,5 @@
+import Foundation
+
 /// 剪贴板工具（Paste ⇧⌘V）弹出时面板不关，工具关闭后面板拿回焦点（spec 8.1，2026-12-15）。
 ///
 /// 只保证「面板还在、焦点回到输入框」，不保证工具选中后自动粘贴的 ⌘V 落进面板：
@@ -18,6 +20,18 @@ public enum ClipboardToolFocus {
         case hide
         /// 面板已经拿回焦点（用户点回面板）：结束等待。
         case done
+    }
+
+    /// 「用户自己切走了」的信号有效期（秒）：鼠标在面板外按下、别的应用被激活都算。
+    public static let switchSignalWindow: TimeInterval = 0.2
+
+    /// 面板刚失焦的那一刻能否立刻关，不必等 `onResign` 那 0.3s。
+    ///
+    /// 只有「工具在运行」又「看不出用户是自己切走的」才需要等：工具窗口在失焦后才完全出现，
+    /// 此刻看不到它，分不清是 ⇧⌘V 弹工具还是用户点走了别的应用。
+    /// 面板不抢激活状态，点回原应用时没有任何应用被激活，`userSwitchedAway` 里必须带上鼠标信号。
+    public static func closesImmediatelyOnResign(toolRunning: Bool, userSwitchedAway: Bool) -> Bool {
+        !toolRunning || userSwitchedAway
     }
 
     /// 面板失焦一小段时间后的判断。
