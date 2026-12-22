@@ -50,6 +50,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var hotkeysPaused = false
     /// 进行中的模型调用；面板关闭时取消。
     private var actionTask: Task<Void, Never>?
+    /// ⌥Space 后台 ⌘C 选区探测任务；面板关闭或再次打开面板时取消，避免覆写剪贴板或劫持新面板。
+    private var smartDispatchTask: Task<Void, Never>?
     /// 执行动作时的目标应用（替换原文时粘贴回去）。
     private var actionTarget: NSRunningApplication?
     /// 最近一个处于前台的「其他」应用，粘贴目标。
@@ -68,7 +70,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setupStatusItem()
 
         panel.onCommand = { [weak self] command in self?.handlePanelCommand(command) }
-        panel.onClose = { [weak self] in self?.cancelAction() }
+        panel.onClose = { [weak self] in
+            self?.cancelSmartDispatch()
+            self?.cancelAction()
+        }
         panel.onOpenSettings = { [weak self] in self?.menuSettings() }
         panel.onToggleFavorite = { [weak self] id in self?.toggleFavorite(id) }
         panel.onConfirmCapture = { [weak self] capture in
@@ -758,12 +763,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - 面板
 
+    private func cancelSmartDispatch() {
+        smartDispatchTask?.cancel()
+        smartDispatchTask = nil
+    }
+
     /// ⌥Space 智能分流：有选区 → 划词动作；无选区 → 统一检索（提示词 + 命令 + 凭据）。
     /// 面板先上屏，不等探测结果（spec 16.1，2026-12-21）：AX 选区同步读，读到直接进动作面板；
     /// 读不到就先开提示词面板，⌘C 降级探测在后台收尾——无选区时它要轮询满 126ms 才能确定，
-    /// 以前这段时间面板一直不出现。探测到选区且用户还没按过键，才切到动作面板。
+    /// 以前这段时间面板一直不出现。探测到选区且用户还没操作面板，才切到动作面板。
     /// 终端宿主 AX 读不到选区时不发模拟 ⌘C（避免蜂鸣与延迟），直接进统一检索。
     private func togglePanel() {
+        cancelSmartDispatch()
         if panel.isVisible { panel.hide(); return }
         guard state.library.settings.hotkeys.smartDispatch else { showPanel(); return }
         let front = NSWorkspace.shared.frontmostApplication
@@ -776,26 +787,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         showPanel()
         guard let probe = dispatch.probe else { return }
+        let generation = panel.showGeneration
         let probedAt = DispatchTime.now()
-        Task { @MainActor in
+        smartDispatchTask = Task { @MainActor [weak self] in
             let raw = await probe.result()
+            guard let self, !Task.isCancelled else { return }
+            self.smartDispatchTask = nil
             let ms = (DispatchTime.now().uptimeNanoseconds - probedAt.uptimeNanoseconds) / 1_000_000
             guard let raw, let selection = SelectionFilter.accept(raw) else {
                 Log.info("⌥Space 选区探测：⌘C 降级无选区，\(ms)ms")
                 return
             }
-            guard panel.isVisible, !panel.interactedSinceShow else {
-                Log.info("⌥Space 选区探测：⌘C 降级读到 \(selection.count) 字，但面板已关闭或用户已在操作，不切换")
+            guard self.panel.showGeneration == generation,
+                  self.panel.isVisible,
+                  !self.panel.interactedSinceShow else {
+                Log.info("⌥Space 选区探测：⌘C 降级读到 \(selection.count) 字，但面板已关闭/切换或用户已在操作，不切换")
                 return
             }
             Log.info("⌥Space 分流：⌘C 降级读到选区 \(selection.count) 字（\(ms)ms）→ 划词动作")
-            presentActionPanel(selection: selection, sourceApp: front?.localizedName)
+            self.presentActionPanel(selection: selection, sourceApp: front?.localizedName)
         }
     }
 
     /// ⌥C 终端命令直达：统一检索面板并定位「终端命令」组（⇥ 可切到「服务器与凭据」）。
     private func toggleCommandPanel(forceOpen: Bool = false) {
         guard commandSettings.enabled else { return }
+        cancelSmartDispatch()
         if panel.isVisible && !forceOpen { panel.hide(); return }
         var notices: [String] = []
         if state.error != nil { notices.append("配置文件有错误，当前使用上次加载成功的版本（详见菜单栏）") }
@@ -828,12 +845,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func toggleActionPanel() {
+        cancelSmartDispatch()
         if panel.isVisible { panel.hide(); return }
         Task { await showActionPanel() }
     }
 
     /// 先读取选区（此时焦点仍在原应用），再显示动作面板。
     private func showActionPanel() async {
+        cancelSmartDispatch()
         actionTarget = lastExternalApp
         var notices: [String] = []
         var selection = ""
@@ -874,6 +893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 外部入口（浏览器插件）带文字打开动作面板：不读辅助功能选区。
     /// `run` 指定的动作只预选、不自动执行：任何网页都能拼出这个链接，执行必须由用户按 ↩（2026-12-04）。
     private func showActionPanel(with text: String, run promptID: String) async {
+        cancelSmartDispatch()
         actionTarget = lastExternalApp
         var notices: [String] = []
         let settings = state.library.settings

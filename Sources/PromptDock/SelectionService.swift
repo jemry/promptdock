@@ -36,11 +36,14 @@ enum SelectionService {
             Log.info("⌥Space 选区探测：AX 命中 \(text.count) 字，\(ms)ms")
             return (text, nil)
         }
-        guard !PasteService.isTerminalApp(frontmostApp), PasteService.isTrusted else {
-            Log.info("⌥Space 选区探测：AX 无选区，不发 ⌘C（终端或未授权）")
+        guard let frontmostApp,
+              frontmostApp.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+              !PasteService.isTerminalApp(frontmostApp),
+              PasteService.isTrusted else {
+            Log.info("⌥Space 选区探测：AX 无选区，不发 ⌘C（终端、本应用或未授权）")
             return (nil, nil)
         }
-        return (nil, CopySelectionProbe())
+        return (nil, CopySelectionProbe(targetPID: frontmostApp.processIdentifier))
     }
 
 
@@ -79,7 +82,7 @@ enum SelectionService {
     }
 }
 
-/// ⌥Space 智能分流的 ⌘C 降级探测：创建时已向原应用发出 ⌘C，之后异步轮询剪贴板。
+/// ⌥Space 智能分流的 ⌘C 降级探测：创建时已向原应用定向发出 ⌘C，之后异步轮询剪贴板。
 /// 面板此时已经上屏并拿到键盘焦点，所以探测只看剪贴板变化，不再发任何按键。
 @MainActor
 final class CopySelectionProbe {
@@ -87,23 +90,43 @@ final class CopySelectionProbe {
     private let snapshot = PasteboardSnapshot.capture(NSPasteboard.general)
     private let changeCountBefore: Int
 
-    init() {
+    init(targetPID: pid_t) {
         changeCountBefore = pasteboard.changeCount
-        KeyboardEvents.postCommand(key: 8)
+        // 定向投递给原前台应用：面板紧接着就会 makeKeyAndOrderFront 成为 key window，
+        // 走全局 HID tap 时 ⌘C 可能被面板抢走，改用 postToPid 直达宿主进程。
+        KeyboardEvents.postCommand(key: 8, to: targetPID)
     }
 
-    /// 读到选区返回原文（未经 `SelectionFilter` 过滤），没读到返回 nil；剪贴板被改动过就恢复原内容。
+    /// 读到选区返回原文（未经 `SelectionFilter` 过滤），没读到或探测被取消返回 nil；
+    /// 仅当剪贴板由外部应用响应 ⌘C 改动且探测未被取消时恢复原内容，避免覆写 PromptDock 自身的复制/粘贴或用户新复制。
     func result() async -> String? {
         var text: String?
         for _ in 0..<7 {
-            try? await Task.sleep(for: .milliseconds(18))
-            if pasteboard.changeCount != changeCountBefore {
+            do {
+                try await Task.sleep(for: .milliseconds(18))
+            } catch {
+                return nil
+            }
+            if Task.isCancelled { return nil }
+            let currentCount = pasteboard.changeCount
+            if currentCount != changeCountBefore {
+                if isOwnPasteboardWrite(changeCount: currentCount) { return nil }
                 text = pasteboard.string(forType: .string)
                 break
             }
         }
-        if pasteboard.changeCount != changeCountBefore { snapshot.restore(to: pasteboard) }
+        guard !Task.isCancelled else { return nil }
+        let currentCount = pasteboard.changeCount
+        if currentCount != changeCountBefore {
+            if isOwnPasteboardWrite(changeCount: currentCount) { return nil }
+            snapshot.restore(to: pasteboard)
+        }
         return text
+    }
+
+    private func isOwnPasteboardWrite(changeCount: Int) -> Bool {
+        if PasteService.lastWriteChangeCount == changeCount { return true }
+        return pasteboard.types?.contains(PasteService.transientPasteboardType) == true
     }
 }
 
@@ -120,13 +143,18 @@ enum KeyboardEvents {
         up?.post(tap: .cghidEventTap)
     }
 
-    static func postCommand(key: CGKeyCode) {
+    static func postCommand(key: CGKeyCode, to pid: pid_t? = nil) {
         let source = CGEventSource(stateID: .combinedSessionState)
         let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true)
         let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false)
         down?.flags = .maskCommand
         up?.flags = .maskCommand
-        down?.post(tap: .cghidEventTap)
-        up?.post(tap: .cghidEventTap)
+        if let pid {
+            down?.postToPid(pid)
+            up?.postToPid(pid)
+        } else {
+            down?.post(tap: .cghidEventTap)
+            up?.post(tap: .cghidEventTap)
+        }
     }
 }

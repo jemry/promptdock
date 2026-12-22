@@ -22,6 +22,16 @@ public enum ClipboardToolFocus {
         case done
     }
 
+    /// 失焦当下立即关闭的判定路径。
+    public enum ImmediateCloseReason: Equatable, Sendable {
+        /// 剪贴板工具没在运行：失焦只可能是用户切走了。
+        case noToolRunning
+        /// 鼠标在面板外按下（或失焦瞬间仍按着鼠标键）。
+        case externalClick
+        /// 面板打开后，别的应用（不含剪贴板工具）刚被激活。
+        case appActivated
+    }
+
     /// 「用户自己切走了」的信号有效期（秒）：鼠标在面板外按下、别的应用被激活都算。
     public static let switchSignalWindow: TimeInterval = 0.2
 
@@ -32,6 +42,35 @@ public enum ClipboardToolFocus {
     /// 面板不抢激活状态，点回原应用时没有任何应用被激活，`userSwitchedAway` 里必须带上鼠标信号。
     public static func closesImmediatelyOnResign(toolRunning: Bool, userSwitchedAway: Bool) -> Bool {
         !toolRunning || userSwitchedAway
+    }
+
+    /// 面板刚失焦的那一刻能否立刻关；能立刻关则返回具体原因，否则返回 nil（进入 0.3s 等待）。
+    ///
+    /// 只采信**面板本次打开之后**（`>= shownAt`）且在 `switchSignalWindow`（0.2s）内的信号：
+    /// 避免刚切到宿主应用 → 马上 ⌥Space → 马上 ⇧⌘V 呼出 Paste 时，把打开前的应用激活误判为「用户切走」。
+    public static func immediateCloseReason(
+        toolRunning: Bool,
+        mousePressed: Bool,
+        lastExternalClickAt: Date?,
+        lastExternalActivationAt: Date?,
+        shownAt: Date?,
+        now: Date
+    ) -> ImmediateCloseReason? {
+        if !toolRunning { return .noToolRunning }
+        if mousePressed || isRecentSignal(lastExternalClickAt, shownAt: shownAt, now: now) {
+            return .externalClick
+        }
+        if isRecentSignal(lastExternalActivationAt, shownAt: shownAt, now: now) {
+            return .appActivated
+        }
+        return nil
+    }
+
+    private static func isRecentSignal(_ timestamp: Date?, shownAt: Date?, now: Date) -> Bool {
+        guard let timestamp else { return false }
+        if let shownAt, timestamp < shownAt { return false }
+        let elapsed = now.timeIntervalSince(timestamp)
+        return elapsed >= 0 && elapsed <= switchSignalWindow
     }
 
     /// 面板失焦一小段时间后的判断。

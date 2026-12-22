@@ -108,18 +108,23 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     /// 剪贴板工具打开期间的轮询（工具关闭时既可能有、也可能没有激活通知，只能轮询窗口）
     private var clipboardToolTimer: Timer?
     private var persistentAppTracker: NSObjectProtocol?
+    private var toolLifecycleObservers: [NSObjectProtocol] = []
     /// 鼠标在面板外按下的监听：失焦时据此判断「是点走的」（面板不抢激活状态，点回原应用没有应用激活通知）。
     private var clickMonitor: Any?
     private var lastExternalClickAt: Date?
     /// 最近一次外部应用（不含剪贴板工具）被激活的时间。
     private var lastExternalActivation: Date?
+    /// 本次面板打开的时刻：只采信打开之后的外部激活/点击，避免把打开前刚切应用误判为「用户切走」。
+    private var shownAt: Date?
     /// 正在运行的剪贴板工具的 pid。只在应用启动/退出时重算：失焦路径上现查「运行中的应用」要 6–8ms，
     /// 排在移除面板之前就成了关闭延迟。
     private var runningToolPIDs: Set<pid_t> = []
     /// 本次失焦的时刻与判定路径，只用于耗时日志。
     private var resignedAt: DispatchTime?
     private var resignPath = ""
-    /// 本次打开后用户是否按过键：⌥Space 的 ⌘C 降级探测晚到时，用户已经开始操作就不再切到动作面板。
+    /// 面板打开世代号：每次 show 递增，用于丢弃跨会话的迟到异步回调（⌘C 探测、0.3s 失焦延迟判定）。
+    private(set) var showGeneration = 0
+    /// 本次打开后用户是否操作过（按键或点击）：⌥Space 的 ⌘C 降级探测晚到时，用户已开始操作就不再切到动作面板。
     private(set) var interactedSinceShow = false
     /// 启动后还没打开过面板：首次打开要现场建整棵视图，单独记一条冷启动耗时。
     private var hasShown = false
@@ -212,13 +217,16 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated {
                 guard let self, let app,
                       app.processIdentifier != ProcessInfo.processInfo.processIdentifier,
-                      app.bundleIdentifier != "com.wiheads.paste" else { return }
+                      app.bundleIdentifier.map({ !ClipboardToolFocus.tools.contains($0) }) ?? true else { return }
                 self.lastExternalApp = app
                 self.lastExternalActivation = Date()
             }
         }
         runningToolPIDs = Self.runningToolPIDs()
-        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+        toolLifecycleObservers = [
+            NSWorkspace.didLaunchApplicationNotification,
+            NSWorkspace.didTerminateApplicationNotification,
+        ].map { name in
             NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.runningToolPIDs = Self.runningToolPIDs() }
             }
@@ -264,7 +272,10 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             model.hostAppName = targetHost.localizedName ?? "桌面"
             model.hostIsTerminal = PasteService.isTerminalApp(targetHost)
         }
+        showGeneration += 1
+        shownAt = Date()
         lastExternalClickAt = nil
+        lastExternalActivation = nil
         interactedSinceShow = false
         let cold = !hasShown
         hasShown = true
@@ -290,14 +301,13 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         }
         let ready = elapsedMs(started)
         // 首帧提交时刻：completionBlock 在当前事务（布局 + 绘制）提交后执行
-        let firstFrame: @convention(block) () -> Void = { [weak self] in
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
             MainActor.assumeIsolated {
                 guard self != nil else { return }
                 Log.info("面板打开\(cold ? "（冷启动首开）" : "")：准备 \(ready)ms · 首帧 \(elapsedMs(started))ms")
             }
         }
-        CATransaction.begin()
-        CATransaction.setValue(firstFrame, forKey: "completionBlock")
         CATransaction.commit()
     }
 
@@ -335,8 +345,11 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
         removeKeyMonitor()
         removeClickMonitor()
         panel.orderOut(nil)
-        // 淡入途中被关：把透明度落回终值，下次打开重新淡入
-        panel.alphaValue = 1
+        // 淡入途中被关：立即终止在途动画并把透明度落回终值，避免下次打开互相干扰
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            panel.animator().alphaValue = 1
+        }
         stopClipboardToolWatch()
         speech.stop()   // 面板关闭即停读
         phoneticToken += 1   // 在途音标查询作废
@@ -362,28 +375,30 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     nonisolated func windowDidResignKey(_ notification: Notification) {
         MainActor.assumeIsolated {
             guard !suspendAutoHide, panel.isVisible, clipboardToolTimer == nil else { return }
+            let now = Date()
             resignedAt = DispatchTime.now()
-            // 鼠标还按着算刚点过：失焦发生在按下的那一瞬，全局监听可能还没回调
-            let recentClick = NSEvent.pressedMouseButtons != 0
-                || lastExternalClickAt.map { Date().timeIntervalSince($0) <= ClipboardToolFocus.switchSignalWindow } == true
-            let recentActivation = lastExternalActivation.map {
-                Date().timeIntervalSince($0) <= ClipboardToolFocus.switchSignalWindow
-            } == true
-            let toolRunning = !runningToolPIDs.isEmpty
-            if ClipboardToolFocus.closesImmediatelyOnResign(toolRunning: toolRunning,
-                                                            userSwitchedAway: recentClick || recentActivation) {
-                if !toolRunning {
-                    resignPath = "剪贴板工具未运行"
-                } else {
-                    resignPath = recentClick ? "鼠标点走" : "应用切换"
+            if let closeReason = ClipboardToolFocus.immediateCloseReason(
+                toolRunning: !runningToolPIDs.isEmpty,
+                mousePressed: NSEvent.pressedMouseButtons != 0,
+                lastExternalClickAt: lastExternalClickAt,
+                lastExternalActivationAt: lastExternalActivation,
+                shownAt: shownAt,
+                now: now
+            ) {
+                switch closeReason {
+                case .noToolRunning: resignPath = "剪贴板工具未运行"
+                case .externalClick: resignPath = "鼠标点走"
+                case .appActivated:  resignPath = "应用切换"
                 }
                 hide(reason: .resign)
                 return
             }
+            let generation = showGeneration
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, self.panel.isVisible, !self.panel.isKeyWindow,
+                guard let self, self.showGeneration == generation,
+                      self.panel.isVisible, !self.panel.isKeyWindow,
                       !self.suspendAutoHide, self.clipboardToolTimer == nil else { return }
-                switch ClipboardToolFocus.onResign(toolVisible: Self.clipboardToolVisible()) {
+                switch ClipboardToolFocus.onResign(toolVisible: Self.clipboardToolVisible(pids: self.runningToolPIDs)) {
                 case .wait:
                     Log.info("剪贴板工具打开，面板保持打开")
                     self.startClipboardToolWatch()
@@ -411,7 +426,7 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
     private func clipboardToolTick() {
         guard panel.isVisible else { stopClipboardToolWatch(); return }
         let decision = ClipboardToolFocus.onTick(
-            toolVisible: Self.clipboardToolVisible(), panelIsKey: panel.isKeyWindow,
+            toolVisible: Self.clipboardToolVisible(pids: runningToolPIDs), panelIsKey: panel.isKeyWindow,
             frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
             hostPID: hostPID, ownPID: ProcessInfo.processInfo.processIdentifier)
         switch decision {
@@ -423,15 +438,13 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
             Log.info("剪贴板工具已关闭，面板重新获得焦点")
         case .hide:
             stopClipboardToolWatch()
-            hide()
+            resignPath = "剪贴板工具关闭后切走"
+            hide(reason: .resign)
         }
     }
 
     /// 屏幕上是否有剪贴板工具的窗口（Paste 关闭时没有任何屏幕窗口，2026-12-15 实测）。
-    private static func clipboardToolVisible() -> Bool {
-        let pids = Set(NSWorkspace.shared.runningApplications
-            .filter { $0.bundleIdentifier.map(ClipboardToolFocus.tools.contains) ?? false }
-            .map(\.processIdentifier))
+    private static func clipboardToolVisible(pids: Set<pid_t>) -> Bool {
         guard !pids.isEmpty,
               let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return false }
@@ -619,8 +632,13 @@ final class PromptPanelController: NSObject, NSWindowDelegate {
 
     private func installKeyMonitor() {
         removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, event.window === self.panel else { return event }
+            if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                // 面板内点过按钮/列表/页签也算用户已在操作（⌥Space 的 ⌘C 降级探测晚到时不再切页）
+                self.interactedSinceShow = true
+                return event
+            }
             if event.type == .flagsChanged {
                 // 按住 ⌘ 时行号显示直选提示；只看 ⌘，其余修饰键组合不提示
                 let flags = event.modifierFlags

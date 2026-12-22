@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import PromptDockCore
 
@@ -38,6 +39,60 @@ import Testing
 
     @Test func toolRunningWithoutSwitchSignalWaits() {
         #expect(!ClipboardToolFocus.closesImmediatelyOnResign(toolRunning: true, userSwitchedAway: false))
+    }
+
+    @Test func immediateCloseReasonIgnoresActivationBeforePanelShown() {
+        // 刚切到宿主应用（t=0）→ 马上 ⌥Space 开面板（t=0.05）→ 马上 ⇧⌘V 呼出 Paste（t=0.15）：
+        // 应用激活发生在打开面板之前，不能误判为「用户切走」，应进入 0.3s 等待。
+        let t0 = Date(timeIntervalSinceReferenceDate: 1000)
+        let reason = ClipboardToolFocus.immediateCloseReason(
+            toolRunning: true,
+            mousePressed: false,
+            lastExternalClickAt: nil,
+            lastExternalActivationAt: t0,
+            shownAt: t0.addingTimeInterval(0.05),
+            now: t0.addingTimeInterval(0.15)
+        )
+        #expect(reason == nil)
+    }
+
+    @Test func immediateCloseReasonDistinguishesSignalsAndWindow() {
+        let t0 = Date(timeIntervalSinceReferenceDate: 2000)
+        // 工具未运行：直接关闭
+        #expect(ClipboardToolFocus.immediateCloseReason(
+            toolRunning: false, mousePressed: false,
+            lastExternalClickAt: nil, lastExternalActivationAt: nil,
+            shownAt: t0, now: t0.addingTimeInterval(1)
+        ) == .noToolRunning)
+
+        // 鼠标正按着：直接关闭
+        #expect(ClipboardToolFocus.immediateCloseReason(
+            toolRunning: true, mousePressed: true,
+            lastExternalClickAt: nil, lastExternalActivationAt: nil,
+            shownAt: t0, now: t0.addingTimeInterval(1)
+        ) == .externalClick)
+
+        // 打开后 0.2s 内鼠标在面板外按下：直接关闭
+        #expect(ClipboardToolFocus.immediateCloseReason(
+            toolRunning: true, mousePressed: false,
+            lastExternalClickAt: t0.addingTimeInterval(0.5), lastExternalActivationAt: nil,
+            shownAt: t0, now: t0.addingTimeInterval(0.68)
+        ) == .externalClick)
+
+        // 打开后 0.2s 内外部应用激活：直接关闭
+        #expect(ClipboardToolFocus.immediateCloseReason(
+            toolRunning: true, mousePressed: false,
+            lastExternalClickAt: nil, lastExternalActivationAt: t0.addingTimeInterval(0.5),
+            shownAt: t0, now: t0.addingTimeInterval(0.65)
+        ) == .appActivated)
+
+        // 超过 0.2s 窗口的旧点击/旧激活：不立即关闭
+        #expect(ClipboardToolFocus.immediateCloseReason(
+            toolRunning: true, mousePressed: false,
+            lastExternalClickAt: t0.addingTimeInterval(0.1),
+            lastExternalActivationAt: t0.addingTimeInterval(0.1),
+            shownAt: t0, now: t0.addingTimeInterval(0.35)
+        ) == nil)
     }
 
     @Test func panelAlreadyKeyStopsWaiting() {
