@@ -102,6 +102,15 @@ prompts:
       把下面的内容整理成一条日程或待办：
     output: schedule
 
+  # output: save_prompt：把选中的单条或多条提示词自动整理、分类，并在审核工作台确认后保存进提示词库
+  - id: save-as-prompt
+    title: 存为提示词
+    type: action
+    keywords: [保存, 存为提示词, 导入, 收藏提示词, save, prompt, import]
+    content: |
+      将选中的内容整理并保存为提示词（多条时自动拆分为多条）：
+    output: save_prompt
+
   # 免大模型本地动作：直接复制选区原文（0ms，不走 LLM）
   - id: copy-raw
     title: 复制原文

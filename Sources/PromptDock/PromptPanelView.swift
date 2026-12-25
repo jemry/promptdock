@@ -1715,7 +1715,7 @@ struct PromptPanelView: View {
             switch model.activeOutputMode {
             case .replace: return "↩ 替换原文   ⌘↩ 复制   esc 关闭"
             case .copy, .copyRaw: return "已复制到剪贴板   esc 关闭"
-            case .obsidianClip: return "esc 关闭"
+            case .obsidianClip, .savePrompt: return "esc 关闭"
             case .show: return "↩ 复制   esc 关闭"
             case .schedule:
                 return model.scheduleSaved == nil

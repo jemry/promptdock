@@ -20,7 +20,7 @@ macOS 菜单栏提示词管理器（Swift 6 / SwiftPM，macOS 15+）。⌥Space 
 | `PromptDockCore` | 纯逻辑：YAML 解析与写回、匹配排序、frecency、请求构造、SSE 解析、占位符。**新逻辑优先放这里并先写测试** |
 | `PromptDock` | AppKit/SwiftUI 外壳：菜单栏、快捷键、面板、设置窗口、粘贴、钥匙串。没有单元测试，靠真实环境验证 |
 
-运行时数据都不在仓库里：配置 `~/.config/promptdock/prompts.yaml`（目录可在设置里改），终端命令（可选功能，spec 第 16 节）的自定义命令与覆盖层在同目录的 `commands.yaml`，使用记录 `~/Library/Application Support/PromptDock/usage.sqlite`，收藏 `~/Library/Application Support/PromptDock/favorites.json`，声明式空分组/空分类 `~/Library/Application Support/PromptDock/groups.json` 与 `categories.json`，日志 `~/Library/Logs/PromptDock/app.log`，API Key 存在钥匙串（service `local.jemry.promptdock`）。
+运行时数据都不在仓库里：配置 `~/.config/promptdock/prompts.yaml`（目录可在设置里改），终端命令（可选功能，spec 第 16 节）的自定义命令与覆盖层在同目录的 `commands.yaml`，使用记录 `~/Library/Application Support/PromptDock/usage.sqlite`，收藏 `~/Library/Application Support/PromptDock/favorites.json`，最近导入标记 `~/Library/Application Support/PromptDock/recent_imports.json`，声明式空分组/空分类 `~/Library/Application Support/PromptDock/groups.json` 与 `categories.json`，日志 `~/Library/Logs/PromptDock/app.log`，API Key 存在钥匙串（service `local.jemry.promptdock`）。
 
 ## 踩过的坑（改相关代码前必读）
 

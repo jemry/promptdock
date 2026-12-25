@@ -19,13 +19,23 @@ final class SettingsWindowController {
               commandCatalog: [CommandItem] = [], commandStore: CommandStoreData = CommandStoreData(),
               pasteSyncStatus: PasteSyncStatus? = nil,
               historyEntries: [HistoryEntry] = [],
+              recentImportIDs: Set<String> = [],
+              openImporter: Bool = false,
+              importPrefillText: String? = nil,
+              importPrefillProvider: String? = nil,
+              autoStartImport: Bool = false,
               onCommandEdits: (([CommandStoreEdit]) -> String?)? = nil,
               onRescanCommands: ((@escaping @MainActor (CommandCatalog) -> Void) -> Void)? = nil,
               onCopyHistory: ((String) -> Void)? = nil,
               onClearHistory: (() -> Void)? = nil,
-              onConfigDirChanged: (() -> Void)? = nil) {
+              onConfigDirChanged: (() -> Void)? = nil,
+              onImportPrompts: (([Prompt]) -> Result<[Prompt], SettingsWriterError>)? = nil,
+              onDeletePromptsImmediately: (([String]) -> String?)? = nil,
+              onBatchMovePromptsImmediately: (([String], String?, String?) -> Result<Date, SettingsWriterError>)? = nil,
+              onClearRecentImports: (([String]?) -> Void)? = nil) {
         let model = SettingsModel(library: library)
         model.tab = tab
+        model.recentImportIDs = recentImportIDs
         if let promptID, let row = model.prompts.first(where: { $0.form.id == promptID }) {
             model.promptSelection = row.id
         }
@@ -39,7 +49,19 @@ final class SettingsWindowController {
         model.onCopyHistory = onCopyHistory
         model.onClearHistory = onClearHistory
         model.onConfigDirChanged = onConfigDirChanged
+        model.onImportPrompts = onImportPrompts
+        model.onDeletePromptsImmediately = onDeletePromptsImmediately
+        model.onBatchMovePromptsImmediately = onBatchMovePromptsImmediately
+        model.onClearRecentImports = onClearRecentImports
         model.refreshAutoLocations()
+        if openImporter {
+            model.tab = .prompts
+            model.openImportWorkbench(
+                prefillText: importPrefillText,
+                provider: importPrefillProvider,
+                autoStart: autoStartImport
+            )
+        }
         currentModel = model
         let host = NSHostingController(rootView: SettingsView(model: model))
         if let window {
@@ -226,35 +248,305 @@ final class SettingsModel {
 
     /// 折叠的分节（键为 `type:group`）；只在本次打开设置期间保留。
     var collapsedPromptSections: Set<String> = []
-    /// 分组标签筛选（键为 `type:group`），nil 表示全部（spec 9.7）。
-    var promptSectionFilter: String?
 
-    /// 分组标签：不受搜索影响，保证标签栏稳定；顺序与分节一致。
-    var promptSectionChips: [(key: String, label: String, count: Int)] {
-        sections(of: prompts).map { entry in
-            let s = entry.section
-            let label = s.type == .action
-                ? (s.group == PromptGroups.defaultName ? "⚡ 动作" : "⚡ 动作 · \(s.group)")
-                : s.group
-            return (Self.sectionKey(type: s.type, group: s.group), label, s.count)
+    /// 管理视图控制（spec 9.11）：类型筛选、分组/不分组、排序、单一分组筛选、仅看新导入、通用多选。
+    var promptTypeFilter: PromptTypeFilter = .all
+    var promptLayoutMode: PromptLayoutMode = .grouped
+    var promptSortOrder: PromptSortOrder = .manual
+    /// nil = 全部分组；"常用" = 默认组；其余为具名分组。
+    var promptGroupFilter: String? = nil
+    var promptRecentOnly = false
+
+    var recentImportIDs: Set<String> = []
+    var isMultiSelectingPrompts = false
+    var multiSelectedRows: Set<UUID> = []
+    var confirmBatchDelete = false
+    var confirmSingleDeleteID: UUID? = nil
+
+    var showImportSheet = false
+    var importModel: PromptImportModel?
+    var onImportPrompts: (([Prompt]) -> Result<[Prompt], SettingsWriterError>)?
+    var onDeletePromptsImmediately: (([String]) -> String?)?
+    var onBatchMovePromptsImmediately: (([String], String?, String?) -> Result<Date, SettingsWriterError>)?
+    var onClearRecentImports: (([String]?) -> Void)?
+
+    /// 仍存在于当前列表中的新导入条目 id 集合。
+    var activeRecentImportIDs: Set<String> {
+        recentImportIDs.intersection(Set(prompts.map(\.form.id)))
+    }
+
+    var hasActivePromptFilters: Bool {
+        promptTypeFilter != .all
+            || promptGroupFilter != nil
+            || promptRecentOnly
+            || !promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    func resetPromptFilters() {
+        promptTypeFilter = .all
+        promptGroupFilter = nil
+        promptRecentOnly = false
+        promptQuery = ""
+    }
+
+    private func rowAsPrompt(_ row: PromptRow) -> Prompt {
+        Prompt(
+            id: row.form.id,
+            title: row.form.title,
+            type: row.form.type,
+            keywords: PromptForm.splitList(row.form.keywords),
+            tags: PromptForm.splitList(row.form.tags),
+            group: Self.nonEmpty(row.form.group),
+            category: Self.nonEmpty(row.form.category),
+            content: row.form.content,
+            createdAt: row.form.createdAt,
+            updatedAt: row.form.updatedAt
+        )
+    }
+
+    /// 经筛选与排序后的可见条目（平铺视图直接渲染，分组视图再按组/分类分节）。
+    var visiblePromptRows: [PromptRow] {
+        let activeRecent = activeRecentImportIDs
+        let recentFlag = promptRecentOnly && !activeRecent.isEmpty
+        let filtered = PromptManagementEngine.filter(
+            prompts,
+            type: promptTypeFilter,
+            group: promptGroupFilter,
+            recentOnly: recentFlag,
+            recentIDs: activeRecent,
+            query: promptQuery,
+            asPrompt: rowAsPrompt
+        )
+        return PromptManagementEngine.sort(filtered, by: promptSortOrder, asPrompt: rowAsPrompt)
+    }
+
+    /// 供分组筛选下拉菜单使用的分组与数量（按当前类型筛选统计）。
+    var availableGroupFilters: [(name: String, count: Int)] {
+        let typed = PromptManagementEngine.filter(
+            prompts,
+            type: promptTypeFilter,
+            group: nil,
+            recentOnly: false,
+            recentIDs: [],
+            query: "",
+            asPrompt: rowAsPrompt
+        )
+        var counts: [String: Int] = [:]
+        var order: [String] = []
+        for row in typed {
+            let g = Self.nonEmpty(row.form.group) ?? PromptGroups.defaultName
+            if counts[g] == nil { order.append(g) }
+            counts[g, default: 0] += 1
+        }
+        // 默认组「常用」排最前，其余保持首现序
+        var ordered: [String] = []
+        if counts[PromptGroups.defaultName] != nil { ordered.append(PromptGroups.defaultName) }
+        for g in order where g != PromptGroups.defaultName { ordered.append(g) }
+        return ordered.map { ($0, counts[$0] ?? 0) }
+    }
+
+    /// 分组视图下的分节（保留 `visiblePromptRows` 的排序顺序）。
+    var visiblePromptSections: [(section: PromptSection, rows: [UUID: PromptRow])] {
+        sections(of: visiblePromptRows)
+    }
+
+    var visibleMultiSelectedRows: [PromptRow] {
+        let visibleSet = Set(visiblePromptRows.map(\.id))
+        let chosen = multiSelectedRows.intersection(visibleSet)
+        return prompts.filter { chosen.contains($0.id) }
+    }
+
+    var allVisibleMultiSelected: Bool {
+        let visible = visiblePromptRows
+        return !visible.isEmpty && visible.allSatisfy { multiSelectedRows.contains($0.id) }
+    }
+
+    var selectedRowsContainRecentImport: Bool {
+        visibleMultiSelectedRows.contains { recentImportIDs.contains($0.form.id) }
+    }
+
+    func openImportWorkbench(prefillText: String? = nil, provider: String? = nil, autoStart: Bool = false) {
+        var categoriesByGroup: [String: [String]] = [:]
+        for g in groupOptions {
+            categoriesByGroup[g] = categoryOptions(in: g)
+        }
+        let importer = PromptImportModel(
+            settings: base.settings,
+            existingPrompts: base.prompts,
+            existingGroups: groupOptions,
+            existingCategories: categoriesByGroup,
+            onImport: { [weak self] incoming in
+                guard let self else { return "设置窗口已关闭" }
+                return self.handleImportedPrompts(incoming)
+            }
+        )
+        if let provider, !provider.trimmingCharacters(in: .whitespaces).isEmpty {
+            importer.selectedProvider = provider
+        }
+        if let prefillText, !prefillText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            importer.rawText = prefillText
+        }
+        importModel = importer
+        showImportSheet = true
+        if !importer.rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if autoStart {
+                importer.startAnalyze()
+            } else {
+                // 默认不强制调模型：0ms 直接进原样确认页，需要拆分/自动分类时再按需点「✨ AI 整理 / 拆分」
+                importer.proceedDirectlyAsSingle()
+            }
         }
     }
 
-    /// 实际显示的分节：先按搜索过滤，再按分组标签筛选（选中的组已不存在时显示全部）。
-    var visiblePromptSections: [(section: PromptSection, rows: [UUID: PromptRow])] {
-        let all = promptSections
-        guard let filter = promptSectionFilter,
-              promptSectionChips.contains(where: { $0.key == filter }) else { return all }
-        return all.filter { Self.sectionKey(type: $0.section.type, group: $0.section.group) == filter }
+    private func handleImportedPrompts(_ incoming: [Prompt]) -> String? {
+        guard let onImportPrompts else { return "无法保存导入结果" }
+        switch onImportPrompts(incoming) {
+        case .failure(let error):
+            return error.message
+        case .success(let saved):
+            base.prompts.append(contentsOf: saved)
+            let newRows = saved.map { PromptRow(form: PromptForm($0), isNew: false) }
+            prompts.append(contentsOf: newRows)
+            recentImportIDs.formUnion(saved.map(\.id))
+            multiSelectedRows.removeAll()
+            confirmBatchDelete = false
+            // 导入完成后自动切到「平铺 + 最新添加 + 新导入」，一眼看到刚进来的内容
+            promptQuery = ""
+            promptTypeFilter = .all
+            promptGroupFilter = nil
+            promptLayoutMode = .flat
+            promptSortOrder = .createdDesc
+            promptRecentOnly = true
+            promptSelection = newRows.first?.id
+            show("✓ 已导入 \(saved.count) 条提示词并立即生效", error: false)
+            return nil
+        }
+    }
+
+    func toggleMultiSelectMode() {
+        isMultiSelectingPrompts.toggle()
+        if !isMultiSelectingPrompts {
+            multiSelectedRows.removeAll()
+            confirmBatchDelete = false
+        }
+    }
+
+    func toggleRowMultiSelection(_ id: UUID) {
+        if multiSelectedRows.contains(id) {
+            multiSelectedRows.remove(id)
+        } else {
+            multiSelectedRows.insert(id)
+        }
+        confirmBatchDelete = false
+    }
+
+    func toggleSelectAllVisible() {
+        let visibleIDs = Set(visiblePromptRows.map(\.id))
+        if visibleIDs.isSubset(of: multiSelectedRows) {
+            multiSelectedRows.subtract(visibleIDs)
+        } else {
+            multiSelectedRows.formUnion(visibleIDs)
+        }
+        confirmBatchDelete = false
+    }
+
+    func batchMoveSelectedPrompts(group: String?, category: String? = nil) {
+        let selected = visibleMultiSelectedRows
+        guard !selected.isEmpty else { return }
+        let savedIDs = selected.filter { !$0.isNew }.map(\.form.id)
+        let targetGroup = Self.nonEmpty(group ?? "")
+        let resolvedGroup = (targetGroup == PromptGroups.defaultName) ? nil : targetGroup
+        let resolvedCategory = resolvedGroup == nil ? nil : Self.nonEmpty(category ?? "")
+
+        var stampedTime = PromptTimestamp.now()
+        if !savedIDs.isEmpty {
+            guard let onBatchMovePromptsImmediately else {
+                show("无法保存批量归组", error: true)
+                return
+            }
+            switch onBatchMovePromptsImmediately(savedIDs, resolvedGroup, resolvedCategory) {
+            case .failure(let err):
+                show(err.message, error: true)
+                return
+            case .success(let now):
+                stampedTime = now
+            }
+            let savedSet = Set(savedIDs)
+            for idx in base.prompts.indices where savedSet.contains(base.prompts[idx].id) {
+                base.prompts[idx].group = resolvedGroup
+                base.prompts[idx].category = resolvedCategory
+                base.prompts[idx].updatedAt = stampedTime
+            }
+        }
+
+        let selectedUUIDs = Set(selected.map(\.id))
+        for idx in prompts.indices where selectedUUIDs.contains(prompts[idx].id) {
+            prompts[idx].form.group = resolvedGroup ?? ""
+            prompts[idx].form.category = resolvedCategory ?? ""
+            prompts[idx].form.updatedAt = stampedTime
+        }
+        confirmBatchDelete = false
+        let dest = resolvedGroup ?? PromptGroups.defaultName
+        show("✓ 已将 \(selected.count) 条移入「\(dest)」并立即生效", error: false)
+    }
+
+    func deleteSelectedMultiPrompts() {
+        let selected = visibleMultiSelectedRows
+        guard !selected.isEmpty else { return }
+        let savedIDs = selected.filter { !$0.isNew }.map(\.form.id)
+        if !savedIDs.isEmpty, let err = onDeletePromptsImmediately?(savedIDs) {
+            show(err, error: true)
+            return
+        }
+        let savedSet = Set(savedIDs)
+        let uuidSet = Set(selected.map(\.id))
+        base.prompts.removeAll { savedSet.contains($0.id) }
+        prompts.removeAll { uuidSet.contains($0.id) }
+        recentImportIDs.subtract(savedSet)
+        multiSelectedRows.subtract(uuidSet)
+        confirmBatchDelete = false
+        if activeRecentImportIDs.isEmpty { promptRecentOnly = false }
+        if let sel = promptSelection, !prompts.contains(where: { $0.id == sel }) {
+            promptSelection = visiblePromptRows.first?.id ?? prompts.first?.id
+        }
+        if visiblePromptRows.isEmpty { isMultiSelectingPrompts = false }
+        show("✓ 已删除 \(selected.count) 条提示词并立即生效", error: false)
+    }
+
+    func deleteSinglePrompt(rowID: UUID) {
+        guard let i = prompts.firstIndex(where: { $0.id == rowID }) else { return }
+        let row = prompts[i]
+        if !row.isNew {
+            if let err = onDeletePromptsImmediately?([row.form.id]) {
+                show(err, error: true)
+                return
+            }
+            base.prompts.removeAll { $0.id == row.form.id }
+            recentImportIDs.remove(row.form.id)
+        }
+        prompts.remove(at: i)
+        multiSelectedRows.remove(rowID)
+        confirmSingleDeleteID = nil
+        if activeRecentImportIDs.isEmpty { promptRecentOnly = false }
+        if promptSelection == rowID {
+            promptSelection = visiblePromptRows.first?.id ?? prompts.first?.id
+        }
+        show(row.isNew ? "已移除未保存的草稿" : "✓ 已删除「\(row.form.title)」并立即生效", error: false)
+    }
+
+    func clearRecentImportMarks(ids: [String]? = nil) {
+        onClearRecentImports?(ids)
+        if let ids {
+            recentImportIDs.subtract(ids)
+        } else {
+            recentImportIDs.removeAll()
+        }
+        confirmBatchDelete = false
+        if activeRecentImportIDs.isEmpty { promptRecentOnly = false }
+        show("已清除新导入标记（条目已保留）", error: false)
     }
 
     static func sectionKey(type: PromptType, group: String) -> String { "\(type.rawValue):\(group)" }
-
-    /// 左侧列表按「提示词 / 划词动作 → 分组 → 分类」分节（spec 9.7），排序规则在 Core 的 `PromptGroups.sections`。
-    /// 用行的 UUID 作条目 id，避免草稿里 id 重复或改名时对不上。
-    var promptSections: [(section: PromptSection, rows: [UUID: PromptRow])] {
-        sections(of: filteredPrompts)
-    }
 
     private func sections(of visible: [PromptRow]) -> [(section: PromptSection, rows: [UUID: PromptRow])] {
         let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id.uuidString, $0) })
@@ -274,14 +566,6 @@ final class SettingsModel {
         return t.isEmpty ? nil : t
     }
 
-    var filteredPrompts: [PromptRow] {
-        let q = promptQuery.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return prompts }
-        return prompts.filter {
-            [$0.form.title, $0.form.id, $0.form.keywords, $0.form.tags, $0.form.group, $0.form.category].contains { $0.lowercased().contains(q) }
-        }
-    }
-
     var providerNames: [String] { rows.map(\.form.name) }
 
     func addPrompt(type: PromptType) {
@@ -290,22 +574,22 @@ final class SettingsModel {
         var n = 2
         while prompts.contains(where: { $0.form.id == id }) { id = "\(id)-\(n)"; n += 1 }
         let content = type == .action ? "（在这里写指令）\n\n{selection}\n" : ""
-        // 正筛选同类型的某个组时，新条目归入该组并保持筛选（与面板「在分组 tab 里新增默认该组」一致）；
-        // 类型不同时切到该类型的默认组（spec 9.7）
-        let filtered = promptSectionChips.first { $0.key == promptSectionFilter }.flatMap { chip in
-            sections(of: prompts).first { Self.sectionKey(type: $0.section.type, group: $0.section.group) == chip.key }?.section
-        }
-        let group = (filtered?.type == type) ? filtered!.group : PromptGroups.defaultName
-        var form = PromptForm(id: id, title: type == .action ? "新动作" : "新提示词", type: type, content: content)
+        let group = promptGroupFilter ?? PromptGroups.defaultName
+        let now = PromptTimestamp.now()
+        var form = PromptForm(
+            id: id, title: type == .action ? "新动作" : "新提示词",
+            type: type, content: content, createdAt: now, updatedAt: now
+        )
         if group != PromptGroups.defaultName { form.group = group }
         let row = PromptRow(form: form, isNew: true)
         prompts.append(row)
         promptQuery = ""
+        promptRecentOnly = false
+        if (type == .snippet && promptTypeFilter == .action) || (type == .action && promptTypeFilter == .snippet) {
+            promptTypeFilter = .all
+        }
         promptSelection = row.id
-        let key = Self.sectionKey(type: type, group: group)
-        if promptSectionFilter != nil { promptSectionFilter = key }
-        // 新条目所在的组若折叠着就展开，保证新条目可见
-        collapsedPromptSections.remove(key)
+        collapsedPromptSections.remove(Self.sectionKey(type: type, group: group))
     }
 
     /// 配置里是否已有日程动作（含未保存的新增行）。
@@ -323,17 +607,47 @@ final class SettingsModel {
         show("已添加「加入日程」动作，点右下角「保存全局配置」后生效", error: false)
     }
 
+    /// 配置里是否已有「存为提示词」动作（含未保存的新增行，spec 9.11）。
+    var hasSavePromptAction: Bool {
+        prompts.contains { $0.form.type == .action && $0.form.output == .savePrompt }
+    }
+
+    /// 误删或切换旧配置目录后，从 `＋` 菜单一键加回「存为提示词」动作（spec 9.11）。
+    func addDefaultSavePromptAction() {
+        guard !hasSavePromptAction else { return }
+        var id = "save-as-prompt"
+        var n = 2
+        while prompts.contains(where: { $0.form.id == id }) { id = "save-as-prompt-\(n)"; n += 1 }
+        var prompt = PromptLibrary.defaultSavePromptAction(id: id)
+        let now = PromptTimestamp.now()
+        prompt.createdAt = now
+        prompt.updatedAt = now
+        let row = PromptRow(form: PromptForm(prompt), isNew: true)
+        prompts.append(row)
+        promptQuery = ""
+        promptRecentOnly = false
+        if promptTypeFilter == .snippet { promptTypeFilter = .all }
+        promptGroupFilter = nil
+        promptSelection = row.id
+        collapsedPromptSections.remove(Self.sectionKey(type: .action, group: PromptGroups.defaultName))
+        show("已添加「存为提示词」动作，点右下角「保存全局配置」后生效", error: false)
+    }
+
     func removeSelectedPrompt() {
         guard let i = promptIndex else { return }
         prompts.remove(at: i)
-        let visible = filteredPrompts
+        let visible = visiblePromptRows
         promptSelection = visible.indices.contains(i) ? visible[i].id : visible.last?.id
     }
 
     var draggingPromptID: UUID?
 
     var canReorderPrompts: Bool {
-        promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
+        promptSortOrder == .manual
+            && promptLayoutMode == .grouped
+            && promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
+            && !isMultiSelectingPrompts
+            && !promptRecentOnly
     }
 
     private func alignPromptsToVisualSections() {
@@ -934,7 +1248,8 @@ final class SettingsModel {
         do {
             try general.apply(to: &target.settings)
             try ProviderListValidator.apply(rows.map(\.form), defaultProvider: defaultProvider, to: &target.settings)
-            target.prompts = try PromptListValidator.validate(prompts.map(\.form), providers: Set(target.settings.providers.keys))
+            let validated = try PromptListValidator.validate(prompts.map(\.form), providers: Set(target.settings.providers.keys))
+            target.prompts = PromptManagementEngine.stampTimestampsOnSave(base: base.prompts, target: validated)
         } catch {
             show("\(error)", error: true)
             return
@@ -948,8 +1263,21 @@ final class SettingsModel {
             return
         }
         base = target
+        let stampedByID = Dictionary(uniqueKeysWithValues: target.prompts.map { ($0.id, $0) })
         for i in rows.indices { rows[i].isNew = false }
-        for i in prompts.indices { prompts[i].isNew = false }
+        for i in prompts.indices {
+            prompts[i].isNew = false
+            if let saved = stampedByID[prompts[i].form.id] {
+                prompts[i].form.createdAt = saved.createdAt
+                prompts[i].form.updatedAt = saved.updatedAt
+            }
+        }
+        let liveIDs = Set(target.prompts.map(\.id))
+        let staleImports = Array(recentImportIDs.subtracting(liveIDs))
+        if !staleImports.isEmpty {
+            recentImportIDs.subtract(staleImports)
+            onClearRecentImports?(staleImports)
+        }
         refreshKeyStatus()
         show("已保存并生效", error: false)
     }
@@ -2404,89 +2732,156 @@ private struct PromptsTab: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                TextField("搜索提示词或划词动作…", text: $model.promptQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12.5))
-                    .padding(.horizontal, 10)
-                    .padding(.top, 10)
+            VStack(alignment: .leading, spacing: 7) {
+                // ① 顶栏：搜索框 + 新增下拉菜单 + 智能导入按钮
+                HStack(spacing: 6) {
+                    TextField("搜索标题、关键词、分组…", text: $model.promptQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
 
-                // 分组标签：点一下只看该组，「全部」恢复分节列表（与面板分组标签用法一致，spec 9.7）
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        sectionChip(key: nil, label: "全部", count: model.prompts.count)
-                        ForEach(model.promptSectionChips, id: \.key) { chip in
-                            sectionChip(key: chip.key, label: chip.label, count: chip.count)
+                    Menu {
+                        Button("＋ 新增提示词") { model.addPrompt(type: .snippet) }
+                        Button("⚡ 新增划词动作") { model.addPrompt(type: .action) }
+                        if !model.hasSavePromptAction {
+                            Divider()
+                            Button("✨ 添加「存为提示词」动作") { model.addDefaultSavePromptAction() }
                         }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GlassTheme.ink)
+                            .frame(width: 26, height: 24)
+                            .background(GlassTheme.cardBg.opacity(0.85), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.13), lineWidth: 0.9))
                     }
-                    .padding(.horizontal, 10)
-                }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("新增提示词或划词动作")
 
-                if model.canReorderPrompts, model.prompts.count > 1 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.arrow.down")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text(model.general.emptyQueryOrder == .manual
-                             ? "同组内拖拽或点 ↑↓ 调序，⌘S 保存生效"
-                             : "同组内拖拽或点 ↑↓ 调序（面板当前按使用频率排序）")
-                            .font(.system(size: 10.5))
-                            .lineLimit(1)
-                        Spacer()
+                    Button {
+                        model.openImportWorkbench()
+                    } label: {
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(GlassTheme.emeraldDark)
+                            .frame(width: 26, height: 24)
+                            .background(GlassTheme.emerald.opacity(0.13), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(GlassTheme.emerald.opacity(0.30), lineWidth: 0.9))
+                            .contentShape(Rectangle())
                     }
-                    .foregroundStyle(GlassTheme.inkSub)
-                    .padding(.horizontal, 12)
+                    .buttonStyle(.plain)
+                    .help("✨ 智能导入文章 / 提示词…")
                 }
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
 
-                ScrollView {
-                    // 懒加载：条目多时只渲染可见行；分节、分类块、行都用稳定 id，拖拽时不会错位
-                    LazyVStack(alignment: .leading, spacing: 3) {
-                        // 按「提示词 / 划词动作 → 分组 → 分类」分节（spec 9.7）；搜索时只显示有命中的组并全部展开
-                        let searching = !model.promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
-                        ForEach(model.visiblePromptSections, id: \.section.typeGroupKey) { entry in
-                            let section = entry.section
-                            let key = section.typeGroupKey
-                            let collapsed = !searching && model.collapsedPromptSections.contains(key)
-                            sectionHeader(section, collapsed: collapsed, key: key)
-                            if !collapsed {
-                                ForEach(section.blocks, id: \.blockKey) { block in
-                                    if let category = block.category {
-                                        categoryHeader(category, group: section.group)
-                                    }
-                                    ForEach(block.ids, id: \.self) { id in
-                                        if let uuid = UUID(uuidString: id), let row = entry.rows[uuid] {
-                                            promptSidebarRow(row, blockIDs: block.ids)
+                // ② 类型分段 + 独立的「✨ 新导入」过滤开关
+                HStack(spacing: 6) {
+                    typeSegmentControl
+                    Spacer(minLength: 4)
+                    if !model.activeRecentImportIDs.isEmpty {
+                        recentImportsTogglePill
+                    }
+                }
+                .padding(.horizontal, 10)
+
+                // ③ 视图切换（分组/平铺）+ 排序下拉 + 分组筛选下拉 + 通用多选开关
+                HStack(spacing: 5) {
+                    layoutToggleControl
+                    sortMenuButton
+                    groupFilterMenuButton
+                    Spacer(minLength: 2)
+                    Button {
+                        model.toggleMultiSelectMode()
+                    } label: {
+                        Image(systemName: model.isMultiSelectingPrompts ? "checklist.checked" : "checklist")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(model.isMultiSelectingPrompts ? GlassTheme.emeraldDark : GlassTheme.inkSub)
+                            .frame(width: 24, height: 22)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(model.isMultiSelectingPrompts ? GlassTheme.emerald.opacity(0.15) : Color.primary.opacity(0.05))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(model.isMultiSelectingPrompts ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 0.8)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.isMultiSelectingPrompts ? "退出批量多选" : "批量多选（归组 / 删除 / 清除标记）")
+                }
+                .padding(.horizontal, 10)
+
+                Rectangle().fill(GlassTheme.divider).frame(height: 1)
+
+                // ④ 列表正文（支持分组 / 不分组平铺）
+                let visibleRows = model.visiblePromptRows
+                if visibleRows.isEmpty {
+                    emptyPromptListView
+                } else if model.promptLayoutMode == .flat {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(visibleRows) { row in
+                                promptSidebarRow(row, blockIDs: [])
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 6)
+                    }
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            let expandAll = !model.promptQuery.trimmingCharacters(in: .whitespaces).isEmpty
+                                || model.promptRecentOnly
+                                || model.promptGroupFilter != nil
+                            ForEach(model.visiblePromptSections, id: \.section.typeGroupKey) { entry in
+                                let section = entry.section
+                                let key = section.typeGroupKey
+                                let collapsed = !expandAll && model.collapsedPromptSections.contains(key)
+                                sectionHeader(section, collapsed: collapsed, key: key)
+                                if !collapsed {
+                                    ForEach(section.blocks, id: \.blockKey) { block in
+                                        if let category = block.category {
+                                            categoryHeader(category, group: section.group)
+                                        }
+                                        ForEach(block.ids, id: \.self) { id in
+                                            if let uuid = UUID(uuidString: id), let row = entry.rows[uuid] {
+                                                promptSidebarRow(row, blockIDs: block.ids)
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 6)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 6)
-                }
-                .onDrop(of: [.text, .plainText], isTargeted: nil) { _ in
-                    model.finishPromptDrag()
-                    return true
+                    .onDrop(of: [.text, .plainText], isTargeted: nil) { _ in
+                        model.finishPromptDrag()
+                        return true
+                    }
                 }
 
                 Rectangle().fill(GlassTheme.divider).frame(height: 1)
-                HStack(spacing: 6) {
-                    GlassActionButton(title: "＋ 提示词") {
-                        model.addPrompt(type: .snippet)
-                    }
-                    GlassActionButton(title: "＋ 划词动作", primary: true) {
-                        model.addPrompt(type: .action)
-                    }
-                    if model.promptSelection != nil {
-                        GlassActionButton(title: "删除", danger: true) {
-                            model.removeSelectedPrompt()
-                        }
+
+                // ⑤ 底栏：平时极简状态栏；多选时变成通用批量工具栏
+                if model.isMultiSelectingPrompts {
+                    multiSelectBottomBar
+                } else {
+                    sidebarStatusFooter(visibleCount: visibleRows.count)
+                }
+            }
+            .frame(width: 304)
+            .background(GlassTheme.sidebarBg)
+            .sheet(isPresented: $model.showImportSheet) {
+                if let importModel = model.importModel {
+                    PromptImportSheetView(model: importModel) {
+                        model.showImportSheet = false
                     }
                 }
-                .padding(10)
             }
-            .frame(width: 280)
-            .background(GlassTheme.sidebarBg)
 
             Rectangle().fill(GlassTheme.divider).frame(width: 1)
 
@@ -2495,7 +2890,7 @@ private struct PromptsTab: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(GlassTheme.cardBg)
             } else {
-                Text("选择左侧条目，或点左下角新增提示词 / 划词动作")
+                Text("选择左侧条目，或点左上角 ＋ / ✨ 新增或导入提示词")
                     .foregroundStyle(GlassTheme.inkSub)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(GlassTheme.cardBg)
@@ -2503,33 +2898,349 @@ private struct PromptsTab: View {
         }
     }
 
-    private func sectionChip(key: String?, label: String, count: Int) -> some View {
-        let active = model.promptSectionFilter == key
+    // MARK: 顶栏筛选控件
+
+    private var typeSegmentControl: some View {
+        HStack(spacing: 2) {
+            typePill(.all, label: "全部")
+            typePill(.snippet, label: "提示词")
+            typePill(.action, label: "动作")
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    private func typePill(_ filter: PromptTypeFilter, label: String) -> some View {
+        let active = model.promptTypeFilter == filter
         return Button {
-            model.promptSectionFilter = key
-            // 选中的组若折叠着就展开
-            if let key { model.collapsedPromptSections.remove(key) }
-        } label: {
-            HStack(spacing: 4) {
-                Text(label).font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                Text("\(count)").font(.system(size: 10.5).monospacedDigit()).opacity(0.65)
+            model.promptTypeFilter = filter
+            // 换类型后若当前分组筛选在新类型下不存在则复位
+            if let g = model.promptGroupFilter, !model.availableGroupFilters.contains(where: { $0.name == g }) {
+                model.promptGroupFilter = nil
             }
-            .lineLimit(1)
-            .fixedSize()
-            .foregroundStyle(active ? GlassTheme.emeraldDark : Color.primary.opacity(0.62))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(active ? GlassTheme.emerald.opacity(0.14) : Color.primary.opacity(0.05)))
-            .overlay(Capsule().strokeBorder(active ? GlassTheme.emerald.opacity(0.32) : Color.clear, lineWidth: 0.8))
+        } label: {
+            Text(label)
+                .font(.system(size: 11, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? GlassTheme.ink : GlassTheme.inkSub)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(active ? GlassTheme.cardBg : Color.white.opacity(0.001))
+                        .shadow(color: active ? .black.opacity(0.06) : .clear, radius: 1, y: 0.5)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+    }
+
+    private var recentImportsTogglePill: some View {
+        let active = model.promptRecentOnly
+        return Button {
+            model.promptRecentOnly.toggle()
+            model.confirmBatchDelete = false
+        } label: {
+            HStack(spacing: 3) {
+                Text("✨ 新导入")
+                    .font(.system(size: 11, weight: active ? .semibold : .medium))
+                Text("\(model.activeRecentImportIDs.count)")
+                    .font(.system(size: 10).monospacedDigit())
+                    .opacity(0.75)
+            }
+            .foregroundStyle(active ? GlassTheme.emeraldDark : Color.primary.opacity(0.65))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(active ? GlassTheme.emerald.opacity(0.16) : Color.primary.opacity(0.05)))
+            .overlay(Capsule().strokeBorder(active ? GlassTheme.emerald.opacity(0.35) : Color.clear, lineWidth: 0.8))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(active ? "显示全部条目" : "只看最近导入的条目")
+    }
+
+    private var layoutToggleControl: some View {
+        HStack(spacing: 1) {
+            layoutPill(.grouped, icon: "folder", label: "分组")
+            layoutPill(.flat, icon: "list.bullet", label: "平铺")
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .fixedSize()
+    }
+
+    private func layoutPill(_ mode: PromptLayoutMode, icon: String, label: String) -> some View {
+        let active = model.promptLayoutMode == mode
+        return Button {
+            model.promptLayoutMode = mode
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(label)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? GlassTheme.ink : GlassTheme.inkSub)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2.5)
+            .background(
+                RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                    .fill(active ? GlassTheme.cardBg : Color.white.opacity(0.001))
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
+    private var sortMenuButton: some View {
+        Menu {
+            ForEach(PromptSortOrder.allCases, id: \.self) { order in
+                Button {
+                    model.promptSortOrder = order
+                } label: {
+                    if model.promptSortOrder == order {
+                        Label(order.shortLabel, systemImage: "checkmark")
+                    } else {
+                        Text(order.shortLabel)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(model.promptSortOrder.shortLabel)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(model.promptSortOrder == .manual ? GlassTheme.inkSub : GlassTheme.emeraldDark)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(model.promptSortOrder == .manual ? Color.primary.opacity(0.05) : GlassTheme.emerald.opacity(0.12))
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("切换排序方式")
+    }
+
+    private var groupFilterMenuButton: some View {
+        let active = model.promptGroupFilter != nil
+        let label = model.promptGroupFilter ?? "全部分组"
+        return Menu {
+            Button {
+                model.promptGroupFilter = nil
+            } label: {
+                if model.promptGroupFilter == nil {
+                    Label("全部分组", systemImage: "checkmark")
+                } else {
+                    Text("全部分组")
+                }
+            }
+            if !model.availableGroupFilters.isEmpty { Divider() }
+            ForEach(model.availableGroupFilters, id: \.name) { item in
+                Button {
+                    model.promptGroupFilter = item.name
+                } label: {
+                    let title = "\(item.name) (\(item.count))"
+                    if model.promptGroupFilter == item.name {
+                        Label(title, systemImage: "checkmark")
+                    } else {
+                        Text(title)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Text(label)
+                    .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            .frame(maxWidth: 78, alignment: .leading)
+            .foregroundStyle(active ? GlassTheme.emeraldDark : GlassTheme.inkSub)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(active ? GlassTheme.emerald.opacity(0.12) : Color.primary.opacity(0.05))
+            )
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .help("按分组筛选")
+    }
+
+    private var emptyPromptListView: some View {
+        VStack(spacing: 8) {
+            Text(model.hasActivePromptFilters ? "当前筛选条件下没有匹配条目" : "暂无提示词")
+                .font(.system(size: 12.5))
+                .foregroundStyle(GlassTheme.inkSub)
+            if model.hasActivePromptFilters {
+                Button("重置筛选") { model.resetPromptFilters() }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(GlassTheme.emeraldDark)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(GlassTheme.emerald.opacity(0.12), in: Capsule())
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: 底栏（状态 / 通用批量多选）
+
+    private func sidebarStatusFooter(visibleCount: Int) -> some View {
+        let total = model.prompts.count
+        return HStack(spacing: 6) {
+            Text(visibleCount == total ? "共 \(total) 条" : "显示 \(visibleCount) / \(total) 条")
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundStyle(GlassTheme.inkSub)
+            Spacer()
+            if model.canReorderPrompts, total > 1 {
+                Text("拖拽调序 · ⌘S 保存")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(GlassTheme.inkSub.opacity(0.8))
+            } else if model.promptRecentOnly {
+                Button("清除全部新导入标记") {
+                    model.clearRecentImportMarks(ids: nil)
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .buttonStyle(.plain)
+                .foregroundStyle(GlassTheme.emeraldDark)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private var multiSelectBottomBar: some View {
+        let selected = model.visibleMultiSelectedRows
+        let selectedCount = selected.count
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    model.toggleSelectAllVisible()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: model.allVisibleMultiSelected ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 12))
+                            .foregroundStyle(model.allVisibleMultiSelected ? GlassTheme.emeraldDark : GlassTheme.inkSub)
+                        Text(model.allVisibleMultiSelected ? "取消全选" : "全选")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(GlassTheme.ink)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Text("已选 \(selectedCount) 条")
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(GlassTheme.inkSub)
+
+                Spacer()
+
+                Button("完成") { model.toggleMultiSelectMode() }
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(GlassTheme.emeraldDark)
+            }
+
+            if model.confirmBatchDelete, selectedCount > 0 {
+                HStack(spacing: 6) {
+                    Text("确认删除 \(selectedCount) 条（立即生效）？")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.78, green: 0.14, blue: 0.22))
+                    Spacer()
+                    Button("取消") { model.confirmBatchDelete = false }
+                        .font(.system(size: 11))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(GlassTheme.inkSub)
+                    Button("确认删除") { model.deleteSelectedMultiPrompts() }
+                        .font(.system(size: 11, weight: .semibold))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color(red: 0.82, green: 0.16, blue: 0.22))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(Color.red.opacity(0.11), in: Capsule())
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Menu {
+                        Button("常用（不分组）") { model.batchMoveSelectedPrompts(group: nil) }
+                        if !model.groupOptions.isEmpty { Divider() }
+                        ForEach(model.groupOptions, id: \.self) { g in
+                            Button(g) { model.batchMoveSelectedPrompts(group: g) }
+                        }
+                    } label: {
+                        Text("归组 ▾")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(selectedCount > 0 ? GlassTheme.emeraldDark : GlassTheme.inkSub)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(GlassTheme.emerald.opacity(selectedCount > 0 ? 0.12 : 0.04), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .disabled(selectedCount == 0)
+
+                    if model.selectedRowsContainRecentImport {
+                        Button {
+                            let ids = selected.map(\.form.id).filter { model.recentImportIDs.contains($0) }
+                            model.clearRecentImportMarks(ids: ids)
+                        } label: {
+                            Text("清标记")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(GlassTheme.ink)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        model.confirmBatchDelete = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "trash").font(.system(size: 10))
+                            Text("删除").font(.system(size: 11, weight: .medium))
+                        }
+                        .foregroundStyle(selectedCount > 0 ? Color(red: 0.82, green: 0.16, blue: 0.22) : GlassTheme.inkSub)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.red.opacity(selectedCount > 0 ? 0.09 : 0.03), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(selectedCount == 0)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+    }
+
+    // MARK: 分节与条目行
+
     private func sectionHeader(_ section: PromptSection, collapsed: Bool, key: String) -> some View {
         let isAction = section.type == .action
-        let title: String = isAction
-            ? (section.group == PromptGroups.defaultName ? "⚡ 划词动作" : "⚡ 划词动作 · \(section.group)")
-            : "✦ \(section.group)"
+        let title: String = {
+            if model.promptTypeFilter != .all {
+                return section.group
+            }
+            return isAction
+                ? (section.group == PromptGroups.defaultName ? "⚡ 划词动作" : "⚡ \(section.group)")
+                : "✦ \(section.group)"
+        }()
         return Button {
             if collapsed { model.collapsedPromptSections.remove(key) } else { model.collapsedPromptSections.insert(key) }
         } label: {
@@ -2543,7 +3254,7 @@ private struct PromptsTab: View {
             }
             .foregroundStyle(GlassTheme.inkSub)
             .padding(.horizontal, 6)
-            .padding(.top, 10)
+            .padding(.top, 9)
             .padding(.bottom, 3)
             .contentShape(Rectangle())
         }
@@ -2556,8 +3267,34 @@ private struct PromptsTab: View {
             Text(category).font(.system(size: 11, weight: .medium))
         }
         .foregroundStyle(GlassTheme.inkSub)
-        .padding(.leading, 22)
-        .padding(.top, 4)
+        .padding(.leading, 20)
+        .padding(.top, 3)
+    }
+
+    private func rowSubtitleLeft(_ row: PromptRow) -> String {
+        if model.promptLayoutMode == .flat {
+            let g = row.form.group.trimmingCharacters(in: .whitespaces)
+            let c = row.form.category.trimmingCharacters(in: .whitespaces)
+            if g.isEmpty { return PromptGroups.defaultName }
+            return c.isEmpty ? g : "\(g) · \(c)"
+        }
+        let kws = PromptForm.splitList(row.form.keywords)
+        if !kws.isEmpty {
+            return kws.prefix(4).joined(separator: " · ")
+        }
+        let firstLine = row.form.content
+            .components(separatedBy: .newlines)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }?
+            .trimmingCharacters(in: .whitespaces) ?? ""
+        return firstLine
+    }
+
+    private func rowTimeText(_ row: PromptRow) -> String? {
+        let date: Date? = model.promptSortOrder == .updatedDesc
+            ? (row.form.updatedAt ?? row.form.createdAt)
+            : (row.form.createdAt ?? row.form.updatedAt)
+        guard let date else { return nil }
+        return PromptTimestamp.relativeLabel(for: date)
     }
 
     private func promptSidebarRow(_ row: PromptRow, blockIDs: [String]) -> some View {
@@ -2568,13 +3305,25 @@ private struct PromptsTab: View {
         let pos = blockIDs.firstIndex(of: rowIDStr)
         let isFirst = (pos ?? 0) <= 0
         let isLast = (pos ?? 0) >= blockIDs.count - 1
+        let subtitle = rowSubtitleLeft(row)
+        let timeLabel = rowTimeText(row)
 
         let rowBody = HStack(spacing: 7) {
-            if canReorder {
+            if model.isMultiSelectingPrompts {
+                let checked = model.multiSelectedRows.contains(row.id)
+                Button {
+                    model.toggleRowMultiSelection(row.id)
+                } label: {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                        .font(.system(size: 13))
+                        .foregroundStyle(checked ? GlassTheme.emeraldDark : GlassTheme.inkSub.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+            } else if canReorder {
                 Image(systemName: "line.3.horizontal")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(GlassTheme.inkSub.opacity(selected ? 0.85 : 0.45))
-                    .frame(width: 11)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(GlassTheme.inkSub.opacity(selected ? 0.75 : 0.32))
+                    .frame(width: 10)
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -2586,6 +3335,15 @@ private struct PromptsTab: View {
                         .foregroundStyle(GlassTheme.ink)
                         .lineLimit(1)
                     Spacer(minLength: 4)
+                    if model.recentImportIDs.contains(row.form.id) {
+                        Text("新导入")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(GlassTheme.emeraldDark)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(GlassTheme.emerald.opacity(0.14), in: Capsule())
+                            .fixedSize()
+                    }
                     if selected, canReorder {
                         HStack(spacing: 2) {
                             promptStepButton(systemName: "chevron.up", disabled: isFirst, help: "上移一位") {
@@ -2597,10 +3355,21 @@ private struct PromptsTab: View {
                         }
                     }
                 }
-                Text(row.form.id)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(GlassTheme.inkSub)
-                    .lineLimit(1)
+                if !subtitle.isEmpty || timeLabel != nil {
+                    HStack(spacing: 6) {
+                        Text(subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(GlassTheme.inkSub)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        if let timeLabel {
+                            Text(timeLabel)
+                                .font(.system(size: 10.5).monospacedDigit())
+                                .foregroundStyle(GlassTheme.inkSub.opacity(0.75))
+                                .fixedSize()
+                        }
+                    }
+                }
             }
         }
         .padding(.horizontal, 9)
@@ -2617,10 +3386,19 @@ private struct PromptsTab: View {
         )
         .contentShape(Rectangle())
         .onTapGesture {
+            if model.isMultiSelectingPrompts {
+                model.toggleRowMultiSelection(row.id)
+            }
             model.promptSelection = row.id
         }
         .contextMenu {
+            if model.recentImportIDs.contains(row.form.id) {
+                Button("清除「新导入」标记") {
+                    model.clearRecentImportMarks(ids: [row.form.id])
+                }
+            }
             if canReorder {
+                if model.recentImportIDs.contains(row.form.id) { Divider() }
                 Button("⇈ 移到本组最前") { model.stepPrompt(row.id, within: blockIDs, direction: .top) }
                     .disabled(isFirst)
                 Button("↑ 上移一位") { model.stepPrompt(row.id, within: blockIDs, direction: .up) }
@@ -2629,6 +3407,10 @@ private struct PromptsTab: View {
                     .disabled(isLast)
                 Button("⇊ 移到本组最后") { model.stepPrompt(row.id, within: blockIDs, direction: .bottom) }
                     .disabled(isLast)
+            }
+            Divider()
+            Button("删除此条目", role: .destructive) {
+                model.deleteSinglePrompt(rowID: row.id)
             }
         }
 
@@ -2698,31 +3480,131 @@ private struct PromptDetailPane: View {
 
     var body: some View {
         let row = model.prompts[index]
+        let isRecent = model.recentImportIDs.contains(row.form.id)
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
-                HStack(spacing: 12) {
+                // 顶部元信息条：唯一标识 ID、新导入标记、时间戳与删除入口（单行对齐，避免长 ID 挤乱下方表头）
+                HStack(spacing: 8) {
+                    if row.isNew {
+                        HStack(spacing: 5) {
+                            Text("ID")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(GlassTheme.inkSub)
+                            TextField("英文、数字与连字符", text: form.id)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .frame(width: 190)
+                        }
+                    } else {
+                        HStack(spacing: 5) {
+                            Text("ID")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(GlassTheme.inkSub)
+                            Text(row.form.id)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(GlassTheme.ink.opacity(0.78))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3.5)
+                        .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(GlassTheme.divider, lineWidth: 0.8))
+                        .help("唯一标识 ID：\(row.form.id)")
+                    }
+                    if isRecent {
+                        HStack(spacing: 4) {
+                            Text("✨ 新导入")
+                                .font(.system(size: 11, weight: .semibold))
+                            Button {
+                                model.clearRecentImportMarks(ids: [row.form.id])
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            .help("清除此条的「新导入」标记")
+                        }
+                        .foregroundStyle(GlassTheme.emeraldDark)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(GlassTheme.emerald.opacity(0.13), in: Capsule())
+                        .fixedSize()
+                    }
+                    if let created = row.form.createdAt {
+                        Text("添加于 \(PromptTimestamp.detailLabel(for: created))")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(GlassTheme.inkSub)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    if let updated = row.form.updatedAt, updated != row.form.createdAt {
+                        Text("· 更新于 \(PromptTimestamp.detailLabel(for: updated))")
+                            .font(.system(size: 11).monospacedDigit())
+                            .foregroundStyle(GlassTheme.inkSub)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                    Spacer(minLength: 4)
+                    if model.confirmSingleDeleteID == row.id {
+                        HStack(spacing: 6) {
+                            Text("确认删除？")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(Color(red: 0.78, green: 0.14, blue: 0.22))
+                            Button("取消") { model.confirmSingleDeleteID = nil }
+                                .font(.system(size: 11.5))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(GlassTheme.inkSub)
+                            Button("删除") { model.deleteSinglePrompt(rowID: row.id) }
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .buttonStyle(.plain)
+                                .foregroundStyle(Color(red: 0.82, green: 0.16, blue: 0.22))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.red.opacity(0.11), in: Capsule())
+                        }
+                        .fixedSize()
+                    } else {
+                        Button {
+                            if row.isNew {
+                                model.deleteSinglePrompt(rowID: row.id)
+                            } else {
+                                model.confirmSingleDeleteID = row.id
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "trash")
+                                    .font(.system(size: 11))
+                                Text("删除")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundStyle(Color(red: 0.82, green: 0.16, blue: 0.22))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
+                        .help("删除此提示词（立即生效）")
+                    }
+                }
+
+                Rectangle().fill(GlassTheme.divider).frame(height: 1)
+
+                HStack(alignment: .top, spacing: 12) {
                     pField("标题") {
                         TextField("显示名称", text: form.title)
                             .textFieldStyle(.roundedBorder)
                     }
-                    pField("唯一标识 ID") {
-                        if row.isNew {
-                            TextField("英文、数字与连字符", text: form.id)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12.5, design: .monospaced))
-                        } else {
-                            Text(row.form.id)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(GlassTheme.canvas, in: RoundedRectangle(cornerRadius: 6))
-                        }
-                    }
-                    pField("类型") {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("类型")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(Color.primary.opacity(0.62))
                         if row.form.type == .script {
                             Text("脚本（暂不支持在此编辑类型）")
                                 .font(.system(size: 12.5))
-                                .padding(.vertical, 5)
+                                .padding(.vertical, 4)
                         } else {
                             Picker("", selection: form.type) {
                                 Text("✦ 提示词片段").tag(PromptType.snippet)
@@ -2730,6 +3612,7 @@ private struct PromptDetailPane: View {
                             }
                             .labelsHidden()
                             .pickerStyle(.segmented)
+                            .fixedSize()
                         }
                     }
                 }
@@ -2786,6 +3669,7 @@ private struct PromptDetailPane: View {
                                 Text("解析为日程/待办").tag(OutputMode?.some(.schedule))
                                 Text("直接复制原文（免模型）").tag(OutputMode?.some(.copyRaw))
                                 Text("直接存入 Obsidian 笔记（免模型）").tag(OutputMode?.some(.obsidianClip))
+                                Text("整理并存为提示词").tag(OutputMode?.some(.savePrompt))
                             }
                             .labelsHidden()
                         }
@@ -2914,6 +3798,7 @@ private struct PromptDetailPane: View {
         .onChange(of: row.id) {
             model.promptSystemSelection = nil
             model.promptContentSelection = nil
+            model.confirmSingleDeleteID = nil
         }
     }
 

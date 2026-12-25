@@ -220,6 +220,12 @@ public enum ConfigWriter {
             if let v = p.system { fields.append(("system", text(v))) }
             fields.append(("content", text(p.content)))
             if let v = p.script { fields.append(("script", text(v))) }
+            if let d = p.createdAt {
+                fields.append(("created_at", .scalar(Node.Scalar(PromptTimestamp.formatISO8601(d), .implicit, .doubleQuoted))))
+            }
+            if let d = p.updatedAt {
+                fields.append(("updated_at", .scalar(Node.Scalar(PromptTimestamp.formatISO8601(d), .implicit, .doubleQuoted))))
+            }
             return map(fields)
         }
         let list: Node = .sequence(Node.Sequence(items, .implicit, items.isEmpty ? .flow : .any))

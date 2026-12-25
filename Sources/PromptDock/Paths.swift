@@ -30,6 +30,7 @@ enum Paths {
     static let usageDatabase = home.appendingPathComponent("Library/Application Support/PromptDock/usage.sqlite")
     static let historyDatabase = home.appendingPathComponent("Library/Application Support/PromptDock/history.sqlite")
     static let favoritesFile = home.appendingPathComponent("Library/Application Support/PromptDock/favorites.json")
+    static let recentImportsFile = home.appendingPathComponent("Library/Application Support/PromptDock/recent_imports.json")
     static let declaredGroupsFile = home.appendingPathComponent("Library/Application Support/PromptDock/groups.json")
     static let declaredCategoriesFile = home.appendingPathComponent("Library/Application Support/PromptDock/categories.json")
     static let logFile = home.appendingPathComponent("Library/Logs/PromptDock/app.log")

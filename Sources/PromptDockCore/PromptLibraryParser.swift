@@ -31,6 +31,7 @@ public enum PromptLibraryParser {
     private static let promptKeys: Set<String> = [
         "id", "title", "type", "keywords", "tags", "group", "category",
         "content", "provider", "model", "system", "output", "script",
+        "created_at", "updated_at",
     ]
     private static let providerKeys: Set<String> = [
         "protocol", "base_url", "model", "max_tokens", "effort", "extra_body",
@@ -319,6 +320,9 @@ public enum PromptLibraryParser {
                 }
             }
 
+            let createdAt = parseTimestamp(dict["created_at"], field: "created_at", label: label, warnings: &warnings)
+            let updatedAt = parseTimestamp(dict["updated_at"], field: "updated_at", label: label, warnings: &warnings)
+
             seenIDs.insert(id)
             result.append(Prompt(
                 id: id, title: title, type: type,
@@ -326,7 +330,8 @@ public enum PromptLibraryParser {
                 group: optionalText(dict["group"]), category: optionalText(dict["category"]),
                 content: content,
                 provider: string(dict["provider"]), model: string(dict["model"]),
-                system: string(dict["system"]), output: output, script: script
+                system: string(dict["system"]), output: output, script: script,
+                createdAt: createdAt, updatedAt: updatedAt
             ))
         }
         return result
@@ -350,6 +355,18 @@ public enum PromptLibraryParser {
         guard let s = string(value) else { return nil }
         let trimmed = s.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func parseTimestamp(
+        _ value: Any?, field: String, label: String, warnings: inout [LoadWarning]
+    ) -> Date? {
+        guard let value else { return nil }
+        if let s = value as? String, s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return nil
+        }
+        if let date = PromptTimestamp.parse(value) { return date }
+        warnings.append(LoadWarning("\(label)的 \(field) 格式无效，已忽略"))
+        return nil
     }
 
     private static func stringList(_ value: Any?) -> [String] {
