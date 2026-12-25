@@ -19,6 +19,8 @@ public enum OutputMode: String, Sendable, Equatable {
     case copyRaw = "copy_raw"
     /// 不调用大模型，直接将选中原文归档至 Obsidian 剪藏笔记目录。
     case obsidianClip = "obsidian_clip"
+    /// 将选中的单条或多条内容交给模型整理、分类并打开审核工作台存为提示词（spec 9.11）。
+    case savePrompt = "save_prompt"
 
     /// 是否为免大模型本地直出动作。
     public var isLocalAction: Bool {
@@ -48,6 +50,9 @@ public struct Prompt: Sendable, Equatable, Identifiable {
     public var output: OutputMode?
     /// 脚本动作（spec 9.10）：JavaScript 代码，定义 `transform(text)`；有值时执行不调模型，`content` 为需求描述。
     public var script: String?
+    /// 创建与最后修改时间（spec 9.11，可选，ISO-8601 随 prompts.yaml 同步；历史条目为 nil）。
+    public var createdAt: Date?
+    public var updatedAt: Date?
 
     /// 是否为本地脚本动作。
     public var isScriptAction: Bool { type == .action && script != nil }
@@ -57,7 +62,7 @@ public struct Prompt: Sendable, Equatable, Identifiable {
         keywords: [String] = [], tags: [String] = [],
         group: String? = nil, category: String? = nil, content: String,
         provider: String? = nil, model: String? = nil, system: String? = nil, output: OutputMode? = nil,
-        script: String? = nil
+        script: String? = nil, createdAt: Date? = nil, updatedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -72,6 +77,8 @@ public struct Prompt: Sendable, Equatable, Identifiable {
         self.system = system
         self.output = output
         self.script = script
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 
     /// 面板内新增条目时生成稳定 id：取 title 中的英文字母与数字作 kebab-case，

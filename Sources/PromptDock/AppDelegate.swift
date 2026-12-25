@@ -29,6 +29,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var usage: UsageStore?
     /// 收藏条目存储（spec 8.1，2026-12-03）：打开失败只记日志，收藏退化为不可用但不影响检索粘贴。
     private var favoritesStore: FavoritesStore?
+    /// 最近导入条目存储（spec 9.11，2026-12-25）：用于在设置页列表标注「新导入」、筛选与批量删除。
+    private var recentImportsStore: RecentImportsStore?
     /// 声明式空分组（spec 8.1，2026-12-03）：「新增分组」Tab 创建的分组存这里。
     private var declaredGroupsStore: DeclaredGroupsStore?
     /// 声明式空分类（spec 8.1，2026-12-03）：组名 → 分类列表。
@@ -66,6 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ensureConfigExists()
         openUsageStore()
         openFavoritesStore()
+        openRecentImportsStore()
         openDeclaredGroupsStore()
         setupStatusItem()
 
@@ -138,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settingsWindow.onHotkeyRecording = { [weak self] in self?.setHotkeysPaused($0) }
 
         reload()
+        seedDefaultSavePromptActionIfNeeded()
         watcher = FileWatcher(file: Paths.configFile) { [weak self] in
             Log.info("检测到配置文件变化，重新加载")
             self?.reload()
@@ -184,7 +188,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if url.host == "settings" {
                 let tab = query.first { $0.name == "tab" }?.value.flatMap(SettingsTab.init) ?? .general
-                presentSettings(tab: tab, promptID: value("id").isEmpty ? nil : value("id"))
+                let openImporter = value("import") == "1" || value("import") == "true"
+                presentSettings(tab: tab, promptID: value("id").isEmpty ? nil : value("id"), openImporter: openImporter)
             }
             // 浏览器插件等外部入口：带着选区文字打开动作面板，不依赖辅助功能读选区
             if url.host == "action" {
@@ -292,10 +297,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         modifyLibraryFromPanel { current in
             var target = current
             let id = Prompt.uniqueID(title: title, existing: Set(current.prompts.map(\.id)))
+            let now = PromptTimestamp.now()
             target.prompts.append(Prompt(
                 id: id, title: title, keywords: keywords,
                 group: normalizeFormGroup(group), category: normalizeFormCategory(category),
-                content: content
+                content: content, createdAt: now, updatedAt: now
             ))
             Log.info("面板新增提示词：\(id)（分组：\(target.prompts.last?.group ?? "常用")）")
             return .success(target)
@@ -324,6 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let newGroup = normalizeFormGroup(group)
             target.prompts[index].group = newGroup
             target.prompts[index].category = newGroup == nil ? nil : normalizeFormCategory(category)
+            target.prompts[index].updatedAt = PromptTimestamp.now()
             return .success(target)
         }
     }
@@ -344,7 +351,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 删除条目（spec 8.1）：界面上已二次确认，写盘前备份 .bak。
     private func deletePromptFromPanel(id: String) -> String? {
-        modifyLibraryFromPanel { current in
+        let error = modifyLibraryFromPanel { current in
             guard current.prompts.contains(where: { $0.id == id }) else {
                 return .failure("该条目已被外部删除")
             }
@@ -353,6 +360,94 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Log.info("面板删除提示词：\(id)")
             return .success(target)
         }
+        if error == nil { _ = try? recentImportsStore?.remove([id]) }
+        return error
+    }
+
+    /// 智能导入直接落盘（spec 9.11）：避让磁盘最新 id，经 ConfigWriter 原子写盘并记录「新导入」标记。
+    private func appendImportedPrompts(_ incoming: [Prompt]) -> Result<[Prompt], SettingsWriterError> {
+        guard !incoming.isEmpty else { return .failure(SettingsWriterError("没有可导入的提示词")) }
+        var finalPrompts: [Prompt] = []
+        let error = modifyLibraryFromPanel { current in
+            var target = current
+            var existingIDs = Set(current.prompts.map(\.id))
+            var assigned: [Prompt] = []
+            for var prompt in incoming {
+                if existingIDs.contains(prompt.id) {
+                    prompt.id = Prompt.uniqueID(title: prompt.title, existing: existingIDs)
+                }
+                existingIDs.insert(prompt.id)
+                assigned.append(prompt)
+            }
+            target.prompts.append(contentsOf: assigned)
+            finalPrompts = assigned
+            return .success(target)
+        }
+        if let error { return .failure(SettingsWriterError(error)) }
+        do {
+            try recentImportsStore?.add(finalPrompts.map(\.id))
+        } catch {
+            Log.error("记录新导入标记失败：\(error)")
+        }
+        Log.info("智能导入已写入提示词：\(finalPrompts.count) 条")
+        return .success(finalPrompts)
+    }
+
+    /// 批量删除提示词并立即生效（spec 9.11）：用于「新导入」筛选视图的批量清理。
+    private func deletePromptsImmediately(ids: [String]) -> String? {
+        let idSet = Set(ids)
+        guard !idSet.isEmpty else { return nil }
+        let error = modifyLibraryFromPanel { current in
+            var target = current
+            target.prompts.removeAll { idSet.contains($0.id) }
+            if target.prompts.count == current.prompts.count {
+                return .failure("选中条目已不存在或已被外部删除")
+            }
+            return .success(target)
+        }
+        if error == nil {
+            _ = try? recentImportsStore?.remove(ids)
+            Log.info("设置页批量删除提示词：\(ids.count) 条")
+        }
+        return error
+    }
+
+    /// 清除新导入标记（不删除条目本身）。
+    private func clearRecentImportMarks(ids: [String]?) {
+        do {
+            if let ids {
+                try recentImportsStore?.remove(ids)
+            } else {
+                try recentImportsStore?.clear()
+            }
+        } catch {
+            Log.error("清除新导入标记失败：\(error)")
+        }
+    }
+
+    /// 设置页多选批量归组（spec 9.11）：立即写入 prompts.yaml 并刷新修改时间。
+    private func batchMovePromptsImmediately(ids: [String], group: String?, category: String?) -> Result<Date, SettingsWriterError> {
+        let idSet = Set(ids)
+        guard !idSet.isEmpty else { return .success(PromptTimestamp.now()) }
+        let normalizedGroup = normalizeFormGroup(group)
+        let normalizedCategory = normalizedGroup == nil ? nil : normalizeFormCategory(category)
+        let now = PromptTimestamp.now()
+        let error = modifyLibraryFromPanel { current in
+            var target = current
+            var changed = false
+            for idx in target.prompts.indices where idSet.contains(target.prompts[idx].id) {
+                if target.prompts[idx].group != normalizedGroup || target.prompts[idx].category != normalizedCategory {
+                    target.prompts[idx].group = normalizedGroup
+                    target.prompts[idx].category = normalizedCategory
+                    target.prompts[idx].updatedAt = now
+                    changed = true
+                }
+            }
+            return .success(changed ? target : current)
+        }
+        if let error { return .failure(SettingsWriterError(error)) }
+        Log.info("设置页批量归组：\(ids.count) 条 → \(normalizedGroup ?? "常用")")
+        return .success(now)
     }
 
     /// 分组/分类批量管理（spec 8.1，2026-12-03）：纯变换在 Core（PromptBatchEdit.apply），
@@ -718,6 +813,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         favoritesStore = FavoritesStore(fileURL: Paths.favoritesFile)
         if favoritesStore?.ids.isEmpty == false {
             Log.info("已加载收藏 \(favoritesStore?.ids.count ?? 0) 条")
+        }
+    }
+
+    private func openRecentImportsStore() {
+        recentImportsStore = RecentImportsStore(fileURL: Paths.recentImportsFile)
+        if recentImportsStore?.ids.isEmpty == false {
+            Log.info("已加载新导入标记 \(recentImportsStore?.ids.count ?? 0) 条")
         }
     }
 
@@ -1431,6 +1533,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        // 存为提示词（spec 9.11）：默认 0ms 原样进确认页不强制调模型；多条或需要分类时可一键点「✨ AI 整理 / 拆分」
+        if !panelRun, prompt.output == .savePrompt {
+            record(prompt, .action)
+            panel.hide()
+            Log.info("划词动作「存为提示词」：\(prompt.id)，输入 \(selection.count) 字")
+            presentSettings(
+                tab: .prompts,
+                promptID: nil,
+                openImporter: true,
+                importPrefillText: selection,
+                importPrefillProvider: prompt.provider,
+                autoStartImport: false
+            )
+            return
+        }
         // 脚本动作（spec 9.10）：本地 JavaScriptCore 执行，不调模型
         if !panelRun, prompt.isScriptAction, let script = prompt.script {
             runScript(prompt, script: script, selection: selection)
@@ -1877,13 +1994,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuCommandSettings() { presentSettings(tab: .commands, promptID: nil) }
 
+    /// 升级首次启动时为老配置自动补齐一次默认「存为提示词」动作（spec 9.11）；写前自动备份 .bak，用户删掉后不再重新注入。
+    private func seedDefaultSavePromptActionIfNeeded() {
+        let key = "PromptDock.didSeedSavePromptAction"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        guard state.error == nil else { return }
+        if state.library.prompts.contains(where: { $0.type == .action && $0.output == .savePrompt }) {
+            UserDefaults.standard.set(true, forKey: key)
+            return
+        }
+        let error = modifyLibraryFromPanel { current in
+            guard let (updated, id) = current.addingDefaultSavePromptAction() else {
+                return .success(current)
+            }
+            Log.info("已为现有配置补充默认动作「存为提示词」：\(id)")
+            return .success(updated)
+        }
+        if error == nil {
+            UserDefaults.standard.set(true, forKey: key)
+        } else if let error {
+            Log.error("补充默认动作「存为提示词」失败：\(error)")
+        }
+    }
+
     /// 设置窗口装配：注入含隐藏项全量命令目录、Paste 同步状态、重扫回调与调用历史台账。
-    private func presentSettings(tab: SettingsTab, promptID: String?) {
+    private func presentSettings(
+        tab: SettingsTab,
+        promptID: String?,
+        openImporter: Bool = false,
+        importPrefillText: String? = nil,
+        importPrefillProvider: String? = nil,
+        autoStartImport: Bool = false
+    ) {
         settingsWindow.show(
             library: state.library, tab: tab, promptID: promptID,
             commandCatalog: fullCommandCatalog, commandStore: commandStoreData,
             pasteSyncStatus: lastPasteSyncStatus,
             historyEntries: historyStoreIfEnabled()?.recent() ?? [],
+            recentImportIDs: recentImportsStore?.ids ?? [],
+            openImporter: openImporter,
+            importPrefillText: importPrefillText,
+            importPrefillProvider: importPrefillProvider,
+            autoStartImport: autoStartImport,
             onCommandEdits: { [weak self] edits in
                 guard let self else { return "应用已退出" }
                 return self.applyCommandEdits(edits) { [weak self] in
@@ -1909,6 +2061,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.rebuildWatcher()
                 // 设置窗口里的数据还是旧目录的：按新目录重新打开，避免之后保存被冲突检测拒绝
                 self.presentSettings(tab: .general, promptID: nil)
+            },
+            onImportPrompts: { [weak self] prompts in
+                guard let self else { return .failure(SettingsWriterError("应用已退出")) }
+                return self.appendImportedPrompts(prompts)
+            },
+            onDeletePromptsImmediately: { [weak self] ids in
+                guard let self else { return "应用已退出" }
+                return self.deletePromptsImmediately(ids: ids)
+            },
+            onBatchMovePromptsImmediately: { [weak self] ids, group, category in
+                guard let self else { return .failure(SettingsWriterError("应用已退出")) }
+                return self.batchMovePromptsImmediately(ids: ids, group: group, category: category)
+            },
+            onClearRecentImports: { [weak self] ids in
+                self?.clearRecentImportMarks(ids: ids)
             })
     }
 

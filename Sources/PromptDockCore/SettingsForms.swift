@@ -267,10 +267,14 @@ public struct PromptForm: Sendable, Equatable {
     /// 处理方式为本地脚本（spec 9.10）；仅 action 有效，关掉后保存时丢弃 script。
     public var usesScript: Bool
     public var script: String
+    /// 保留原有时间戳（未改动条目往返完全相等；保存时对改动条目刷新 updatedAt）。
+    public var createdAt: Date?
+    public var updatedAt: Date?
 
     public init(id: String, title: String = "", type: PromptType = .snippet, keywords: String = "", tags: String = "",
                 content: String = "", provider: String = "", model: String = "", output: OutputMode? = nil, system: String = "",
-                group: String = "", category: String = "", usesScript: Bool = false, script: String = "") {
+                group: String = "", category: String = "", usesScript: Bool = false, script: String = "",
+                createdAt: Date? = nil, updatedAt: Date? = nil) {
         self.id = id
         self.title = title
         self.type = type
@@ -285,6 +289,8 @@ public struct PromptForm: Sendable, Equatable {
         self.category = category
         self.usesScript = usesScript
         self.script = script
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
     }
 
     public init(_ p: Prompt) {
@@ -293,7 +299,8 @@ public struct PromptForm: Sendable, Equatable {
                   content: p.content, provider: p.provider ?? "", model: p.model ?? "",
                   output: p.output, system: p.system ?? "",
                   group: p.group ?? "", category: p.category ?? "",
-                  usesScript: p.script != nil, script: p.script ?? "")
+                  usesScript: p.script != nil, script: p.script ?? "",
+                  createdAt: p.createdAt, updatedAt: p.updatedAt)
     }
 
     public static func splitList(_ text: String) -> [String] {
@@ -333,7 +340,8 @@ public struct PromptForm: Sendable, Equatable {
                       provider: provider.isEmpty ? nil : provider, model: model.isEmpty ? nil : model,
                       system: system.isEmpty ? nil : system,
                       output: isScript && output.map({ !$0.isSupportedByScript }) == true ? nil : output,
-                      script: isScript ? script : nil)
+                      script: isScript ? script : nil,
+                      createdAt: createdAt, updatedAt: updatedAt)
     }
 }
 
